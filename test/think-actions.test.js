@@ -574,6 +574,8 @@ test('endpoints/diag: только владельцу; показывает за
   const diag = (await import('../tgcloud/endpoints/diag.js')).default;
   // в тестовых секретах владелец — id 1 (tgcloud/lib/secrets.js)
   await assert.rejects(diag({}, { initData: { user: { id: 424242 } } }), /владельца/);
+  assert.deepEqual(await diag({ nvidiaSmoke: true }, { initData: { user: { id: 1 } } }),
+    { nvidia_ready: false, reason: 'missing_key' });
 
   w.llmReplies.push('Секретный ответ про деньги');
   await w.say('Секретный вопрос про деньги');
