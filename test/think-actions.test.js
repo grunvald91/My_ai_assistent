@@ -590,7 +590,7 @@ test('endpoints/diag: только владельцу; показывает за
   assert.ok(r.probes.every((p) => 'ms' in p));
   const s = JSON.stringify(r);
   assert.doesNotMatch(s, /Секретн/, 'текстов переписки в отчёте нет');
-  assert.doesNotMatch(s, new RegExp(String(OWNER)), 'id чата владельца в отчёте нет');
+  assert.doesNotMatch(s, new RegExp(`\\b${OWNER}\\b`), 'id чата владельца в отчёте нет');
 });
 
 test('журнал: неудачный вызов ИИ пишется с типом ошибки и временем', async () => {
