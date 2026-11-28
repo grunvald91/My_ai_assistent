@@ -4,6 +4,7 @@
 // при сбое отвечаем без поиска и говорим об этом.
 
 import { withDeadline, TIMED_OUT } from './llm.js';
+import { isNvidiaModel } from './models.js';
 import { dayKey } from './util.js';
 
 const kb = (rows) => ({ inline_keyboard: rows });
@@ -148,12 +149,14 @@ export function createExa(D) {
   const worthAsking = (asked) => String(asked ?? '').trim().length >= 8;
   const today = () => dayKey(D.now(), core.tz());
 
-  async function decide(messages, asked) {
-    const models = await core.getModels();
-    const fast = (cfg.fastModels ?? []).map((id) => models.find((m) => m.id === id && !m.down)).find(Boolean);
+  async function decide(messages, asked, model) {
+    const nvidia = isNvidiaModel(model?.id);
+    const models = nvidia ? [model] : await core.getModels();
+    const ids = nvidia ? [model.id] : cfg.fastModels ?? [];
+    const fast = ids.map((id) => models.find((m) => m.id === id && !m.down)).find(Boolean);
     if (!fast) return null;
     try {
-      const res = await core.generate({ model: fast, messages: decideMessages(messages, asked, today()), maxTokens: 150, retries: 0, deadline: Date.now() + guard() });
+      const res = await core.generate({ model: fast, messages: decideMessages(messages, asked, today()), maxTokens: nvidia ? 1024 : 150, retries: 0, deadline: Date.now() + guard() });
       return parseDecision(res.text);
     } catch (e) {
       console.warn('search decide failed', e?.message ?? e); // решатель — удобство: без него просто отвечаем без поиска
@@ -175,11 +178,11 @@ export function createExa(D) {
    * в историю не попадает). → { note } — подпись под ответом ('' — поиска не было);
    * { defer: query } — Exa отвечал слишком долго: поиск и ответ лучше доделать в фоне (GitHub Actions).
    */
-  async function augment(messages, asked) {
+  async function augment(messages, asked, model) {
     if (!(await available()) || !worthAsking(asked)) return { note: '' };
     const text = String(asked).trim();
     const d = isLiveTransitQuestion(text) ? { search: true, query: transitQuery(text, today()) } :
-      requiresFreshSearch(text) ? { search: true, query: freshSearchQuery(text, today()) } : await decide(messages, text);
+      requiresFreshSearch(text) ? { search: true, query: freshSearchQuery(text, today()) } : await decide(messages, text, model);
     if (!d?.search) return { note: '' };
     let results;
     try {

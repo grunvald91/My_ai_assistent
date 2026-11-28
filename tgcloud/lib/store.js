@@ -489,7 +489,7 @@ export async function exportAll() {
   await dump('usage', T.usage);
   await dump('journal', T.journal, 500);
   const settings = await db.select().from(T.settings).all();
-  data.settings = settings.filter((s) => s.key !== 'models_cache');
+  data.settings = settings.filter((s) => s.key !== 'models_cache' && s.key !== 'nvidia_models_cache');
   return data;
 }
 

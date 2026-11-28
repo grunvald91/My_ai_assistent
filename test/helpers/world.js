@@ -8,7 +8,7 @@ import * as T from '../../tgcloud/schema.js';
 import * as store from '../../tgcloud/lib/store.js';
 import { createLlm } from '../../tgcloud/lib/llm.js';
 import { createApp } from '../../tgcloud/lib/app.js';
-import { DEFAULTS, API_BASE } from '../../tgcloud/lib/config.js';
+import { DEFAULTS, API_BASE, NVIDIA_API_BASE } from '../../tgcloud/lib/config.js';
 
 export const OWNER = 1001;
 export const BOT_ID = 777;
@@ -91,7 +91,7 @@ function sseAnthropic(text, usage, { thinking = false, stop = 'end_turn' } = {})
 }
 const jsonRes = (status, obj) => ({ ok: status < 400, status, headers: { get: () => null }, json: async () => obj, text: async () => JSON.stringify(obj) });
 
-export async function createWorld({ ownerIds = [OWNER], cfg = {}, github = true, exaKey = '', yandexRaspKey = '', widgetWebhookVerified = false } = {}) {
+export async function createWorld({ ownerIds = [OWNER], cfg = {}, github = true, exaKey = '', yandexRaspKey = '', widgetWebhookVerified = false, nvidiaApiKey = '' } = {}) {
   await resetDb();
   const w = {
     now: 1_800_000_000, // 2027-01-15, фиксированное «сейчас»
@@ -142,6 +142,8 @@ export async function createWorld({ ownerIds = [OWNER], cfg = {}, github = true,
     widgetApiSupported: false,
     widgetWebhookUpdates: null,
     modelFetches: 0,
+    nvidiaRequests: [],
+    nvidiaCatalog: { data: [] },
     gh: { calls: [], repos: {}, prs: [], refs: [], commits: [], blobs: [], putFiles: [], dispatches: [], reruns: [], issues: [], comments: [] }, // заглушка GitHub (см. ниже)
     files: new Map(), // file_id → байты для api.getFileContent
     balance: { balance: 1234.5, currency: 'RUB' },
@@ -207,7 +209,14 @@ export async function createWorld({ ownerIds = [OWNER], cfg = {}, github = true,
       return jsonRes(200, { results: w.exaReply ?? [{ title: 'Курс рубля сегодня', url: 'https://example.com/rub', publishedDate: '2027-01-15T08:00:00Z', highlights: ['Доллар стоит 91 рубль.'] }] });
     }
     if (url.startsWith('https://api.github.com')) return fakeGithub(w, url.slice('https://api.github.com'.length), opts);
-    const path = url.replace(API_BASE, '');
+    const nvidia = url.startsWith(NVIDIA_API_BASE + '/');
+    const path = url.replace(nvidia ? NVIDIA_API_BASE : API_BASE, '');
+    if (nvidia) {
+      w.nvidiaRequests.push({ path, authorization: opts.headers?.Authorization });
+      if (path === '/v1/models') {
+        return w.nvidiaCatalog ? jsonRes(200, w.nvidiaCatalog) : jsonRes(503, { error: { message: 'down' } });
+      }
+    }
     if (path === '/v1/models') {
       w.modelFetches++;
       return jsonRes(200, { data: MODELS });
@@ -243,7 +252,7 @@ export async function createWorld({ ownerIds = [OWNER], cfg = {}, github = true,
     return jsonRes(404, {});
   };
 
-  const llm = createLlm({ fetch: globalThis.__fetch, apiKey: 'sk-hub-test', base: API_BASE, sleep: async () => {}, retries: 2, pulse: store.ping });
+  const llm = createLlm({ fetch: globalThis.__fetch, apiKey: 'sk-hub-test', nvidiaApiKey, base: API_BASE, sleep: async () => {}, retries: 2, pulse: store.ping });
   const app = createApp({
     api: new Proxy({}, { get: (_, m) => (typeof m === 'string' && m !== 'then' ? (p) => globalThis.__tg(m, p ?? {}) : undefined) }),
     store,

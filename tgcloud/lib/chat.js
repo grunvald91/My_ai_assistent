@@ -360,7 +360,7 @@ export function createChat(D) {
       const asked = text ?? (await lastUserText(key, chat));
       if (toBg) bgSearch = await D.exa.forBackground(asked);
       else {
-        const r = await D.exa.augment(messages, asked);
+        const r = await D.exa.augment(messages, asked, model);
         searchNote = r.note ?? '';
         messages[0].content += searchNote.startsWith('🔎 Искал в интернете:')
           ? '\n\nИТОГ ВЕБ-ПОИСКА: Exa ответил, выдержки приложены в последнем сообщении. Утверждай только то, что реально следует из найденного.'
@@ -386,7 +386,7 @@ export function createChat(D) {
       if (started) return;
       // фон не запустился (причина показана) — отвечаем в чате; поиск, если его отдали фону, делаем здесь
       if (bgSearch?.query) searchNote = '🔎 Поиск в интернете отвечал слишком долго — отвечаю без него.';
-      else if (bgSearch?.asked) searchNote = (await D.exa.augment(messages, bgSearch.asked)).note ?? '';
+      else if (bgSearch?.asked) searchNote = (await D.exa.augment(messages, bgSearch.asked, model)).note ?? '';
     }
 
     let res;
@@ -636,7 +636,7 @@ export function createChat(D) {
         : '\n\nИНСТРУМЕНТЫ ГРУППЫ: Exa сейчас выключен или не настроен; не утверждай, что интернет проверен.';
       let searchNote = '';
       if (mode === 'mention' && searchEnabled) {
-        const result = await D.exa.augment(messages, text);
+        const result = await D.exa.augment(messages, text, model);
         searchNote = result.note ?? '';
         messages[0].content += searchNote.startsWith('🔎 Искал в интернете:')
           ? '\nИТОГ ПОИСКА: Exa ответил, источники приложены.'

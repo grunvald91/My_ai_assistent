@@ -198,7 +198,7 @@ export function createCommands(D, mods) {
     const html =
       `🧠 <b>Модель этого чата</b>: <code>${escapeHtml(cur.id)}</code>${isDefault ? ' (по умолчанию)' : ''}\n` +
       (cur.down ? '⚠️ Сервис сообщает, что эта модель сейчас недоступна.\n' : '') +
-      `\nВсего моделей: ${models.length}. Выбери производителя:`;
+      `\nВсего моделей: ${models.length}. Выбери раздел:`;
     const rows = [];
     for (let i = 0; i < providers.length; i += 2) {
       rows.push(providers.slice(i, i + 2).map((p) => ({ text: `${p} (${counts.get(p)})`, callback_data: 'm:p:' + PROVIDER_ORDER.indexOf(p) })));
@@ -215,11 +215,13 @@ export function createCommands(D, mods) {
     models.forEach((m, i) => {
       if (m.provider !== prov) return;
       const price = priceLabel(m);
-      rows.push([{ text: truncate(`${m.id === cur.id ? '✅ ' : m.down ? '🔴 ' : ''}${m.name}${price ? ' · ' + price : ''}`, 60), callback_data: 'm:s:' + i }]);
+      rows.push([{ text: truncate(`${m.id === cur.id ? '✅ ' : m.down ? '🔴 ' : ''}${m.name}${price ? ' · ' + price : ''}`, 60),
+        callback_data: prov === 'NVIDIA' ? 'm:i:' + m.id : 'm:s:' + i }]);
     });
     rows.splice(30);
     rows.push([{ text: '⬅️ Назад', callback_data: 'm:b' }]);
-    return show(chatId, editMsgId, `🧠 <b>${escapeHtml(prov)}</b> — выбери модель (цена за 1M токенов вход/выход, 🔴 — сейчас недоступна):`, kb(rows));
+    const hint = prov === 'NVIDIA' ? 'Пробный доступ в пределах квоты твоего ключа.' : 'Цена за 1M токенов вход/выход. 🔴 — сейчас недоступна.';
+    return show(chatId, editMsgId, `🧠 <b>${escapeHtml(prov)}</b> — выбери модель.\n${hint}`, kb(rows));
   }
 
   async function show(chatId, editMsgId, html, markup) {
@@ -240,7 +242,8 @@ export function createCommands(D, mods) {
     if (!arg) return modelHome(chatId, chat);
     const models = await core.getModels();
     const q = arg.trim().toLowerCase();
-    const found = models.find((m) => m.id.toLowerCase() === q) ?? models.find((m) => m.id.toLowerCase().includes(q) || m.name.toLowerCase().includes(q));
+    const found = models.find((m) => m.id.toLowerCase() === q) ?? models.find((m) => m.name.toLowerCase() === q)
+      ?? models.find((m) => m.id.toLowerCase().includes(q) || m.name.toLowerCase().includes(q));
     if (!found) {
       await out.sendHtml(chatId, `Не нашёл модель «${escapeHtml(arg)}». Список: /model`);
       return true;
@@ -496,10 +499,10 @@ export function createCommands(D, mods) {
         await out.answerCb(cq.id, 'Список обновлён');
         return modelHome(chatId, chat, msgId);
       }
-      if (a === 's') {
+      if (a === 's' || a === 'i') {
         const models = await core.getModels();
-        const m = models[Number(b)];
-        if (!m) return out.answerCb(cq.id, 'Список изменился, открой /model заново', true);
+        const m = a === 'i' ? models.find((item) => item.id === parts.slice(2).join(':')) : models[Number(b)];
+        if (!m || (a === 's' && m.provider === 'NVIDIA')) return out.answerCb(cq.id, 'Список изменился, открой /model заново', true);
         await store.updateChat(chatId, { model: m.id });
         await out.answerCb(cq.id, 'Выбрано: ' + truncate(m.name, 150));
         return modelProvider(chatId, await store.getChat(chatId), PROVIDER_ORDER.indexOf(m.provider), msgId);

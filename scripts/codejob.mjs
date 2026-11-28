@@ -4,10 +4,10 @@
 import { spawnSync } from 'node:child_process';
 import { createGithub } from '../tgcloud/lib/github.js';
 import { createLlm } from '../tgcloud/lib/llm.js';
-import { normalizeModels } from '../tgcloud/lib/models.js';
+import { isNvidiaModel, normalizeModels, normalizeNvidiaModels } from '../tgcloud/lib/models.js';
 import { listCandidates, parseSelection } from '../tgcloud/lib/codeparse.js';
 import { codeSelectSystem, codeSystem } from '../tgcloud/lib/persona.js';
-import { API_BASE, DEFAULTS } from '../tgcloud/lib/config.js';
+import { API_BASE, DEFAULTS, NVIDIA_MAX_TOKENS } from '../tgcloud/lib/config.js';
 
 const env = (k) => (process.env[k] ?? '').trim();
 const JOB = env('JOB_ID');
@@ -52,15 +52,16 @@ async function main() {
   if (!JOB || !repoName || !task || !modelId) throw new Error('не хватает входных данных задачи');
 
   const gh = createGithub({ fetch, token: env('GH_PAT') });
-  const llm = createLlm({ fetch, apiKey: env('CLAUDEHUB_API_KEY'), base: API_BASE, sleep, retries: 3 });
+  const llm = createLlm({ fetch, apiKey: env('CLAUDEHUB_API_KEY'), nvidiaApiKey: env('NVIDIA_API_KEY'), base: API_BASE, sleep, retries: 3 });
 
   const repo = await gh.getRepo(repoName);
   if (repo.full_name.toLowerCase() === SELF) throw new Error('Репозиторий самого бота трогать нельзя.');
   const branch = branchIn || repo.default_branch;
   console.log('Репозиторий', repo.full_name, 'ветка', branch);
 
-  const models = normalizeModels(await llm.listModels());
-  const model = models.find((m) => m.id === modelId) ?? { id: modelId, maxOut: null, thinking: /^claude/i.test(modelId) };
+  const nvidia = isNvidiaModel(modelId);
+  const models = nvidia ? normalizeNvidiaModels(await llm.listNvidiaModels?.().catch(() => []) ?? []) : normalizeModels(await llm.listModels());
+  const model = models.find((m) => m.id === modelId) ?? { id: modelId, maxOut: nvidia ? NVIDIA_MAX_TOKENS : null, thinking: /^claude/i.test(modelId) };
   const think = thinkLevel && model.thinking ? { level: thinkLevel, budget: DEFAULTS.thinkBudgets[thinkLevel] } : null;
 
   const tree = await gh.getTree(repo.full_name, branch);

@@ -1,8 +1,8 @@
 // core.js — общее ядро: список моделей (кеш 24 ч), лимиты расходов, вызов ИИ с учётом расхода,
 // сжатие истории в сводку (память ур. 2). Зависимости приходят в объекте D (см. app.js).
 
-import { MODEL_PREFERENCE, THINK_LEVELS } from './config.js';
-import { normalizeModels, pickDefault, providerOf, costUsd } from './models.js';
+import { MODEL_PREFERENCE, NVIDIA_MAX_TOKENS, THINK_LEVELS } from './config.js';
+import { normalizeModels, normalizeNvidiaModels, isNvidiaModel, pickDefault, providerOf, costUsd } from './models.js';
 import { buildMessages, promptTokens } from './context.js';
 import { summarySystem } from './persona.js';
 import { estimateTokens } from './tokens.js';
@@ -32,7 +32,7 @@ export function createCore(D) {
 
   // ───────── модели ─────────
 
-  async function getModels({ force = false } = {}) {
+  async function getClaudeHubModels(force) {
     const s = await store.getSettings(['models_cache', 'models_ts']);
     const age = D.now() - Number(s.models_ts || 0);
     const cached = safeJson(s.models_cache, []);
@@ -46,14 +46,42 @@ export function createCore(D) {
         return fresh;
       }
     } catch (e) {
-      console.warn('models fetch failed', e?.message ?? e);
+      console.warn('ClaudeHub models fetch failed', e?.message ?? e);
     }
     if (cached.length) return cached; // устаревший кеш лучше, чем ничего
     // аварийный список, чтобы бот работал, даже если каталог недоступен
     return MODEL_PREFERENCE.map(fallbackModel);
   }
 
-  const fallbackModel = (id) => ({ id, name: id, provider: providerOf(id), down: false, priceIn: null, priceOut: null, ctx: null, vision: false, maxOut: null, thinking: /^claude/i.test(id) });
+  async function getNvidiaModels(force) {
+    if (!llm.listNvidiaModels) return [];
+    const key = 'nvidia_models_cache';
+    const cached = safeJson(await store.getSetting(key), null);
+    const previous = Array.isArray(cached?.models) ? cached.models : [];
+    if (!force && cached?.expiresAt > D.now()) return previous;
+
+    let models = previous;
+    let ttl = 300;
+    try {
+      models = normalizeNvidiaModels(await llm.listNvidiaModels());
+      ttl = cfg.modelsTtlSec;
+    } catch (e) {
+      console.warn('NVIDIA models fetch failed', e?.status || e?.kind || 'error');
+    }
+    await store.setSetting(key, JSON.stringify({ models, expiresAt: D.now() + ttl }));
+    return models;
+  }
+
+  async function getModels({ force = false } = {}) {
+    const [claudeHub, nvidia] = await Promise.all([getClaudeHubModels(force), getNvidiaModels(force)]);
+    return [...claudeHub, ...nvidia];
+  }
+
+  const fallbackModel = (id) => {
+    const nvidia = isNvidiaModel(id);
+    return { id, name: id, provider: providerOf(id), down: false, priceIn: nvidia ? 0 : null, priceOut: nvidia ? 0 : null,
+      ctx: null, vision: false, maxOut: nvidia ? NVIDIA_MAX_TOKENS : null, thinking: /^claude/i.test(id) };
+  };
 
   /** Модель чата: выбранная в чате → общая по умолчанию → первая «живая» из предпочтений. */
   async function resolveModel(chat) {
