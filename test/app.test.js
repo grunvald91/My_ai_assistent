@@ -131,16 +131,38 @@ test('/model: список по производителям, выбор мод�
 test('/model: NVIDIA показывает чат-модели и отправляет запрос с отдельным ключом', async () => {
   const w = await createWorld({ nvidiaApiKey: 'nvapi-test' });
   const raw = 'nvidia/nemotron-3.5-bolt-e4b';
-  const other = 'nvidia/nemotron-3.5-lightning-30b-a3b';
-  w.nvidiaCatalog.data = [{ id: raw }, { id: other }, { id: 'nvidia/ising-calibration-1.5-31b' }];
+  const future = 'example/future-model-with-a-name-that-exceeds-telegram-callback-size-without-truncation';
+  w.nvidiaCatalog.data = [
+    raw, future, 'nvidia/nemotron-3.5-lightning-30b-a3b', 'nvidia/nemotron-3.5-super-vl-120b-a12b',
+    'google/gemma-3-12b-it', 'stepfun-ai/step-5-preview', 'moonshotai/kimi-k3.1-pro', 'z-ai/glm-5.3-flash',
+    'minimaxai/minimax-m3.1-flash', 'mistralai/mistral-large-4-1t-a52b', 'nvidia/nemotron-3-ultra-550b-a55b',
+    'nvidia/ising-calibration-1.5-31b', 'nvidia/llama-3.2-nemoretriever-1b-vlm-embed-v1', 'bigcode/starcoder2-15b',
+  ].map((id) => ({ id }));
+  w.nvidiaCatalog.data.push({ id: 'example/search-model', model_type: 'embedding' });
+  await w.store.setSetting('nvidia_models_cache', JSON.stringify({ models: [], expiresAt: w.now + 3600 }));
   await w.say('/model');
   const provider = w.last(OWNER).reply_markup.inline_keyboard.flat().find((b) => b.text.startsWith('NVIDIA'));
-  assert.equal(provider.text, 'NVIDIA (2)');
+  assert.equal(provider.text, 'NVIDIA (11)');
   assert.equal((await w.app.core.resolveModel(null)).id, 'claude-sonnet-5-5');
 
   await w.press(provider.callback_data, { messageId: 7 });
-  const selection = w.calls('editMessageText').at(-1).reply_markup.inline_keyboard.flat().find((b) => b.text.includes(raw));
-  assert.ok(selection.callback_data.length <= 64);
+  const edited = () => w.calls('editMessageText').at(-1);
+  const first = edited().reply_markup.inline_keyboard;
+  assert.match(edited().text, /NVIDIA<\/b> · 1\/2/);
+  assert.deepEqual(first.slice(0, -1).map((row) => row.map((b) => b.text)), [
+    ['Kimi K3.1 Pro', 'MiniMax M3.1 Flash'], ['Step 5 Preview', 'GLM 5.3 Flash'],
+    ['Mistral Large 4', 'Nemotron Super VL'], ['Nemotron Ultra', 'Nemotron Lightning'],
+  ]);
+  await w.press(first.at(-1).find((b) => b.text === '›').callback_data, { messageId: 7 });
+  assert.match(edited().text, /NVIDIA<\/b> · 2\/2/);
+  const second = edited().reply_markup.inline_keyboard.flat();
+  const long = second.find((b) => b.text.startsWith('future model'));
+  assert.ok(Buffer.byteLength(long.callback_data) <= 64);
+  await w.press(long.callback_data, { messageId: 7 });
+  assert.equal((await w.store.getChat(OWNER)).model, 'nvidia:' + future);
+  assert.match(edited().text, /NVIDIA<\/b> · 2\/2/);
+
+  const selection = second.find((b) => b.text === 'Nemotron Bolt');
   w.nvidiaCatalog.data = [{ id: raw }];
   await w.app.core.getModels({ force: true });
   await w.press(selection.callback_data, { messageId: 7 });

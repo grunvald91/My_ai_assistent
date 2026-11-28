@@ -22,8 +22,11 @@ async function checkNvidia() {
   const info = {};
   try {
     info.bot = (await api.getMe()).username;
-    const models = normalizeNvidiaModels(await llm.listNvidiaModels()).filter((m) => !m.down);
+    const catalog = await llm.listNvidiaModels();
+    const models = normalizeNvidiaModels(catalog).filter((m) => !m.down);
+    info.catalog_size = catalog.length;
     info.models = models.length;
+    info.ranked_first = models[0]?.name;
     const model = models.find((m) => m.id === 'nvidia:nvidia/nemotron-3.5-lightning-30b-a3b') ?? models[0];
     if (!model) return { ...info, nvidia_ready: false, reason: 'empty_catalog' };
     info.model = model.name;

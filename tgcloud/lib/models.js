@@ -3,6 +3,7 @@
 // в /model их показывать не нужно: бот отвечает только текстом.
 
 import { MODEL_PREFERENCE, NVIDIA_MAX_TOKENS, NVIDIA_MODEL_PREFIX } from './config.js';
+import { utf8Encode } from './util.js';
 
 const NOT_CHAT = /embedding|image|veo|banana|tts|whisper|moderation|rerank/i;
 
@@ -27,20 +28,29 @@ const PROVIDERS = [
 ];
 export const PROVIDER_ORDER = [...PROVIDERS.map((p) => p[0]), 'Другие', 'NVIDIA'];
 
-// /v1/models mixes inference APIs and usually omits model_type. These catalog
-// IDs have a chat-completions API. Only show them while NVIDIA lists them.
-const NVIDIA_CHAT_IDS = new Set([
-  'minimaxai/minimax-m3.1-flash',
-  'mistralai/mistral-large-4-1t-a52b',
-  'moonshotai/kimi-k3.1-pro',
-  'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning',
-  'nvidia/nemotron-3-ultra-550b-a55b',
-  'nvidia/nemotron-3.5-bolt-e4b',
-  'nvidia/nemotron-3.5-lightning-30b-a3b',
-  'nvidia/nemotron-3.5-super-vl-120b-a12b',
-  'poolside/laguna-xs-2.1',
-  'stepfun-ai/step-5-preview',
-]);
+// General chat quality from public benchmarks where comparable (Artificial
+// Analysis Intelligence Index), then estimated by model capabilities. This
+// order also gives known models concise labels. Unranked models still appear.
+const NVIDIA_RANKING = new Map([
+  ['moonshotai/kimi-k3.1-pro', 'Kimi K3.1 Pro'],
+  ['minimaxai/minimax-m3.1-flash', 'MiniMax M3.1 Flash'],
+  ['stepfun-ai/step-5-preview', 'Step 5 Preview'],
+  ['z-ai/glm-5.3-flash', 'GLM 5.3 Flash'],
+  ['mistralai/mistral-large-4-1t-a52b', 'Mistral Large 4'],
+  ['poolside/laguna-xs-2.1', 'Laguna XS 2.1'],
+  ['nvidia/nemotron-3.5-super-vl-120b-a12b', 'Nemotron Super VL'],
+  ['nvidia/nemotron-3-ultra-550b-a55b', 'Nemotron Ultra'],
+  ['nvidia/nemotron-3.5-lightning-30b-a3b', 'Nemotron Lightning'],
+  ['nvidia/nemotron-3-nano-omni-30b-a3b-reasoning', 'Nemotron Nano Omni'],
+  ['google/gemma-3-12b-it', 'Gemma 3 12B'],
+  ['nvidia/nemotron-3.5-bolt-e4b', 'Nemotron Bolt'],
+  ['google/gemma-3-4b-it', 'Gemma 3 4B'],
+  ['nvidia/cosmos-reason2-8b', 'Cosmos Reason 2'],
+  ['nvidia/riva-translate-4b-instruct-v2', 'Riva Translate'],
+].map(([id, label], rank) => [NVIDIA_MODEL_PREFIX + id, { label, rank }]));
+
+const NVIDIA_NON_CHAT = /embed|rerank|detector|calibration|nemoguard|(?:^|[\W_])(?:guard|safety|pii|(?:nv)?clip|asr|tts|ocr|segmentation|diffusion|starcoder2|text-to-image|image-gen|(?:text|image)-to-video|speech-to-text|text-to-speech)(?:$|[\W_\d])/i;
+const NVIDIA_NON_CHAT_TYPES = /^(?:(?:image|video)(?:[-_]generation)?|(?:audio|speech)(?:[-_](?:recognition|generation))?|moderation|classification|retrieval|feature[-_]extraction)$/i;
 
 export function isNvidiaModel(id) {
   return typeof id === 'string' && id.startsWith(NVIDIA_MODEL_PREFIX);
@@ -56,8 +66,8 @@ export function providerOf(id) {
 export function normalizeModels(list) {
   const out = [];
   for (const m of list || []) {
-    if (!isChatModel(m)) continue;
-    const nvidia = isNvidiaModel(m.id);
+    const nvidia = isNvidiaModel(m?.id);
+    if (!nvidia && !isChatModel(m)) continue;
     out.push({
       id: m.id,
       name: m.display_name || m.name || m.id,
@@ -81,12 +91,43 @@ export function normalizeModels(list) {
 }
 
 export function normalizeNvidiaModels(list) {
-  return normalizeModels(list.filter((m) => NVIDIA_CHAT_IDS.has(m?.id)).map((m) => ({
-    ...m,
-    id: NVIDIA_MODEL_PREFIX + m.id,
-    display_name: m.display_name || m.id,
-    supports_vision: m.supports_vision ?? m.model_type === 'vlm',
-  })));
+  const entries = new Map();
+  for (const m of list ?? []) {
+    if (typeof m?.id !== 'string' || !m.id.trim() || m.supports_streaming === false || m.supports_chat_completions === false) continue;
+    // Most hosted IDs have no type metadata. Use it when present and also
+    // screen for known non-chat model families in the mixed API catalogue.
+    const type = m.model_type ?? m.type ?? '';
+    if (NVIDIA_NON_CHAT.test(m.id) || NVIDIA_NON_CHAT.test(type) || NVIDIA_NON_CHAT_TYPES.test(type)) continue;
+    entries.set(m.id, {
+      ...m,
+      id: NVIDIA_MODEL_PREFIX + m.id,
+      display_name: (typeof m.display_name === 'string' && m.display_name.trim()) || m.id,
+      supports_vision: m.supports_vision ?? (m.model_type === 'vlm' || /gemma-3-(?:4|12|27)b|cosmos-reason|super-vl|nano-omni/.test(m.id)),
+    });
+  }
+  return normalizeModels(entries.values()).sort(compareNvidiaModels);
+}
+
+export function nvidiaModelLabel(model) {
+  return NVIDIA_RANKING.get(model.id)?.label ?? model.name.split('/').at(-1).replaceAll('-', ' ');
+}
+
+export function compareNvidiaModels(a, b) {
+  return (NVIDIA_RANKING.get(a.id)?.rank ?? NVIDIA_RANKING.size) - (NVIDIA_RANKING.get(b.id)?.rank ?? NVIDIA_RANKING.size)
+    || nvidiaModelLabel(a).localeCompare(nvidiaModelLabel(b)) || a.id.localeCompare(b.id);
+}
+
+/** Telegram reserves four bytes for the model action before this reference. */
+export function modelButtonRef(id) {
+  const bytes = utf8Encode(id);
+  if (bytes.length <= 60) return id;
+  let hash = 0xcbf29ce484222325n;
+  for (const byte of bytes) hash = BigInt.asUintN(64, (hash ^ BigInt(byte)) * 0x100000001b3n);
+  return '~' + hash.toString(16);
+}
+
+export function findModelByRef(models, ref) {
+  return models.find((m) => m.id === ref || (ref.startsWith('~') && modelButtonRef(m.id) === ref));
 }
 
 /** Модель по умолчанию: первая из списка предпочтений, что есть и не «лежит»; иначе любая живая. */
@@ -100,7 +141,7 @@ export function pickDefault(models, preference = MODEL_PREFERENCE) {
 }
 
 export function priceLabel(m) {
-  if (isNvidiaModel(m?.id)) return 'пробный доступ';
+  if (isNvidiaModel(m?.id)) return '';
   if (!m || m.priceIn == null) return '';
   const f = (n) => (n >= 10 ? String(Math.round(n)) : String(Math.round(n * 100) / 100));
   return m.priceOut != null && m.priceOut !== m.priceIn

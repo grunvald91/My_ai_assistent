@@ -7,7 +7,7 @@ import { yandexFallbackNotice } from './yandex-rasp.js';
 import { LlmError } from './llm.js';
 import { createTypingHeartbeat } from './activity.js';
 import { LimitError } from './core.js';
-import { alternatives } from './models.js';
+import { alternatives, findModelByRef, modelButtonRef } from './models.js';
 import { isSimple, pickFast } from './auto.js';
 import { renderChunks, richMarkdown } from './format.js';
 import { dayKey, displayName, escapeHtml, randomDraftId, safeJson, truncate, uid } from './util.js';
@@ -506,7 +506,7 @@ export function createChat(D) {
   /** Кнопка с моделью-заменой: переключаем модель чата и сразу отвечаем на то же сообщение. */
   async function switchAndRetry(chatId, modelId) {
     const models = await core.getModels();
-    const m = models.find((x) => x.id === modelId);
+    const m = findModelByRef(models, modelId);
     if (!m) return false;
     await store.updateChat(chatId, { model: m.id });
     await out.sendHtml(chatId, `✅ Модель этого чата: <code>${escapeHtml(m.id)}</code>. Отвечаю на то же сообщение…`);
@@ -525,7 +525,7 @@ export function createChat(D) {
         // с вложением предлагаем только модели, которые его поймут (иначе нажатие снова уйдёт в ту же модель)
         const able = (m) => m.id === modelId || !needs || (needs.pdf ? cfg.pdfModels.includes(m.id) : !needs.image || m.vision || /^claude/i.test(m.id) || cfg.visionModels.includes(m.id));
         const alts = alternatives((await core.getModels()).filter(able), modelId, { avoid });
-        if (alts.length) rows.push(alts.map((m) => ({ text: '🔁 ' + m.id, callback_data: ('r:m:' + m.id).slice(0, 64) })));
+        if (alts.length) rows.push(alts.map((m) => ({ text: '🔁 ' + m.id, callback_data: 'r:m:' + modelButtonRef(m.id) })));
       } catch (err) {
         console.warn('alternatives failed', err?.message ?? err); // кнопки замены — удобство, без них ошибка всё равно показана
       }
