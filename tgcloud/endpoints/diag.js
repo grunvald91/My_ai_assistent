@@ -5,15 +5,41 @@
 import { db, api, fetch, EndpointError } from 'sdk';
 import { desc, eq, sql } from 'sdk/db';
 import * as T from '../schema.js';
-import { OWNER_IDS, CLAUDEHUB_API_KEY, GH_PAT, SELF_REPO, EXA_API_KEY } from '../lib/secrets.js';
+import { OWNER_IDS, CLAUDEHUB_API_KEY, NVIDIA_API_KEY, GH_PAT, SELF_REPO, EXA_API_KEY } from '../lib/secrets.js';
 import { API_BASE } from '../lib/config.js';
 import { parseIdList } from '../lib/util.js';
 import { timeout } from '../lib/timer.js';
 import { createLlm } from '../lib/llm.js';
+import { normalizeNvidiaModels } from '../lib/models.js';
 import { ping } from '../lib/store.js';
 import { app } from '../lib/deps.js';
 
 const MAX_PROBE_MS = 60000; // чтобы сама диагностика не повисла, если сервис молчит
+
+async function checkNvidia() {
+  if (!NVIDIA_API_KEY) return { nvidia_ready: false, reason: 'missing_key' };
+  const llm = createLlm({ fetch, nvidiaApiKey: NVIDIA_API_KEY, pulse: ping });
+  const info = {};
+  try {
+    info.bot = (await api.getMe()).username;
+    const models = normalizeNvidiaModels(await llm.listNvidiaModels()).filter((m) => !m.down);
+    info.models = models.length;
+    const model = models.find((m) => m.id === 'nvidia:nvidia/nemotron-3.5-lightning-30b-a3b') ?? models[0];
+    if (!model) return { ...info, nvidia_ready: false, reason: 'empty_catalog' };
+    info.model = model.name;
+    await llm.chat({
+      model: model.id,
+      messages: [{ role: 'user', content: 'Reply with the single word OK.' }],
+      maxTokens: 1024,
+      stream: true,
+      retries: 0,
+      deadline: Date.now() + 14000,
+    });
+    return { ...info, nvidia_ready: true };
+  } catch (e) {
+    return { ...info, nvidia_ready: false, reason: e.kind ?? 'probe_failed', status: e.status || null };
+  }
+}
 
 async function probe(name, run) {
   const t0 = Date.now();
@@ -34,6 +60,7 @@ async function probe(name, run) {
 export default async function (input, ctx) {
   const uid = ctx?.initData?.user?.id;
   if (!parseIdList(OWNER_IDS).includes(uid)) throw new EndpointError('Только для владельца', { code: 'FORBIDDEN' });
+  if (input?.nvidiaSmoke === true) return checkNvidia();
 
   const now = Math.floor(Date.now() / 1000);
   const owner = parseIdList(OWNER_IDS)[0];

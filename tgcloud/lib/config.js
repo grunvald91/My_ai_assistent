@@ -1,6 +1,9 @@
 // config.js — константы и значения по умолчанию. Чистый модуль (без sdk).
 
 export const API_BASE = 'https://api.claudehub.fun';
+export const NVIDIA_API_BASE = 'https://integrate.api.nvidia.com';
+export const NVIDIA_MODEL_PREFIX = 'nvidia:';
+export const NVIDIA_MAX_TOKENS = 4096;
 
 // Порядок предпочтения модели по умолчанию (берётся первая, которая есть в списке ClaudeHub
 // и не помечена как «down»). Менять модель конкретного чата можно командой /model.

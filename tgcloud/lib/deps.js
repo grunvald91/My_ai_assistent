@@ -7,11 +7,11 @@ import { createLlm } from './llm.js';
 import { createApp } from './app.js';
 import { API_BASE, DEFAULTS } from './config.js';
 import { nowSec, parseIdList } from './util.js';
-import { CLAUDEHUB_API_KEY, OWNER_IDS, GH_PAT, SELF_REPO, EXA_API_KEY, YANDEX_RASP_API_KEY } from './secrets.js';
+import { CLAUDEHUB_API_KEY, NVIDIA_API_KEY, OWNER_IDS, GH_PAT, SELF_REPO, EXA_API_KEY, YANDEX_RASP_API_KEY } from './secrets.js';
 
 const sleep = (ms) => (typeof setTimeout === 'function' ? new Promise((r) => setTimeout(r, ms)) : Promise.resolve());
 
-const llm = createLlm({ fetch, apiKey: CLAUDEHUB_API_KEY, base: API_BASE, sleep, retries: DEFAULTS.retries, pulse: store.ping });
+const llm = createLlm({ fetch, apiKey: CLAUDEHUB_API_KEY, nvidiaApiKey: NVIDIA_API_KEY, base: API_BASE, sleep, retries: DEFAULTS.retries, pulse: store.ping });
 
 export const app = createApp({
   api,

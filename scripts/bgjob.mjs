@@ -4,6 +4,7 @@
 import { spawnSync } from 'node:child_process';
 import JSON5 from 'json5';
 import { createLlm } from '../tgcloud/lib/llm.js';
+import { isNvidiaModel } from '../tgcloud/lib/models.js';
 import { splitSafe } from '../tgcloud/lib/bg.js';
 import { decideMessages, parseDecision, exaRequest, exaResults, applyResults, sourcesNote, isLiveTransitQuestion, transitQuery, requiresFreshSearch, freshSearchQuery } from '../tgcloud/lib/exa.js';
 import { API_BASE, DEFAULTS } from '../tgcloud/lib/config.js';
@@ -88,9 +89,10 @@ async function webSearch(llm, req, extra) {
   }
   if (!query) {
     let decision = null;
-    for (const id of DEFAULTS.fastModels) {
+    const searchModels = isNvidiaModel(req.model) ? [req.model] : DEFAULTS.fastModels;
+    for (const id of searchModels) {
       try {
-        const r = await llm.chat({ model: id, messages: decideMessages(req.messages, req.search.asked ?? '', req.search.date ?? ''), maxTokens: 150, retries: 1 });
+        const r = await llm.chat({ model: id, messages: decideMessages(req.messages, req.search.asked ?? '', req.search.date ?? ''), maxTokens: isNvidiaModel(id) ? 1024 : 150, retries: 1 });
         extra.in += r.usage?.in ?? 0;
         extra.out += r.usage?.out ?? 0;
         decision = parseDecision(r.text);
@@ -126,14 +128,14 @@ async function main() {
     raw += part.text;
   }
   const req = JSON.parse(raw);
+  const llm = createLlm({ fetch, apiKey: env('CLAUDEHUB_API_KEY'), nvidiaApiKey: env('NVIDIA_API_KEY'), base: API_BASE, sleep, retries: 3 });
   console.log('Запрос получен: модель', req.model, ', сообщений', req.messages?.length ?? 0, ', размышления', req.think ?? 'off');
 
   if (req.transitIntent) {
     // Telegram Serverless has a ~30s invocation limit. If semantic parsing times
     // out there, do AI understanding AND the provider lookup here, not a canned error.
     const intent = req.transitIntent;
-    const llm = createLlm({ fetch, apiKey: env('CLAUDEHUB_API_KEY'), base: API_BASE, sleep, retries: 1 });
-    const models = [...new Set([req.model, 'claude-haiku-4.5', 'claude-sonnet-5-5'].filter(Boolean))];
+    const models = isNvidiaModel(req.model) ? [req.model] : [...new Set([req.model, 'claude-haiku-4.5', 'claude-sonnet-5-5'].filter(Boolean))];
     let plan;
     let activeModel = req.model;
     const usage = { in: 0, out: 0 };
@@ -187,7 +189,6 @@ async function main() {
     await deliver({ text: lookup.text, model: lookup.source === 'yandex' ? 'yandex-rasp-api' : 'tutu-mcp' });
     return;
   }
-  const llm = createLlm({ fetch, apiKey: env('CLAUDEHUB_API_KEY'), base: API_BASE, sleep, retries: 3 });
   const extra = { in: 0, out: 0 }; // расход «решателя» поиска — добавим к итогу
   const snote = req.search ? await webSearch(llm, req, extra) : null;
   if (req.messages?.[0]?.role === 'system') {

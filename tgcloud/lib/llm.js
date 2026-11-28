@@ -1,4 +1,4 @@
-// llm.js — клиент ClaudeHub (https://app.claudehub.fun/docs).
+// llm.js — клиент ClaudeHub и NVIDIA NIM.
 //
 // Используем OpenAI-совместимый POST /v1/chat/completions: он принимает и Claude-, и GPT-,
 // и другие модели из списка шлюза — то есть /model может переключать модели любых вендоров.
@@ -13,21 +13,28 @@
 
 import { createSseParser } from './sse.js';
 import { createUtf8Decoder } from './utf8.js';
-import { API_BASE } from './config.js';
+import { API_BASE, NVIDIA_API_BASE, NVIDIA_MODEL_PREFIX } from './config.js';
+import { isNvidiaModel } from './models.js';
 import { available as timerAvailable, timeout } from './timer.js';
 
 export class LlmError extends Error {
-  constructor(kind, message, { status = 0, retryAfter = 0, retryable = false } = {}) {
+  constructor(kind, message, { status = 0, retryAfter = 0, retryable = false, provider = 'ClaudeHub' } = {}) {
     super(message);
     this.name = 'LlmError';
     this.kind = kind; // auth | balance | forbidden | notfound | too_large | bad_request | budget | timeout | rate | upstream | network
     this.status = status;
     this.retryAfter = retryAfter;
     this.retryable = retryable;
+    this.provider = provider;
   }
 
   /** Текст для владельца — по-русски и с тем, что делать. */
   get userMessage() {
+    if (this.provider === 'NVIDIA') {
+      if (this.kind === 'auth') return '🔑 Для NVIDIA нужен действующий секрет NVIDIA_API_KEY.';
+      if (this.kind === 'balance') return '💸 NVIDIA сообщает, что пробный доступ исчерпан. Проверь свой аккаунт NVIDIA.';
+      if (this.kind === 'bad_request') return '⚠️ NVIDIA отклонила запрос. Попробуй сократить его или выбери другую модель: /model';
+    }
     switch (this.kind) {
       case 'auth':
         return '🔑 ClaudeHub не принял ключ (401). Проверь секрет CLAUDEHUB_API_KEY: ключ мог быть заморожен или удалён.';
@@ -36,21 +43,21 @@ export class LlmError extends Error {
       case 'forbidden':
         return '🚫 Эта модель отключена для твоего ключа (403). Выбери другую: /model';
       case 'notfound':
-        return '🔎 Такой модели нет в ClaudeHub (404). Выбери другую: /model';
+        return `🔎 Такой модели нет в ${this.provider} (404). Выбери другую: /model`;
       case 'too_large':
         return '📦 Запрос слишком большой (413). Сбрось историю чата: /reset';
       case 'bad_request':
-        return '⚠️ ClaudeHub отклонил запрос (400)' + (this.message ? ': ' + this.message : '.');
+        return `⚠️ ${this.provider} отклонил запрос (400)` + (this.message ? ': ' + this.message : '.');
       case 'budget':
         return '🧠 Модель потратила весь лимит ответа на размышления и не успела ответить. Понизь уровень: /think';
       case 'timeout':
         return '⏱ Модель не успела начать ответ: Telegram обрывает вызов бота примерно через 30 секунд. Так бывает у медленных моделей и при длинных размышлениях — выбери модель быстрее или понизь /think.';
       case 'rate':
-        return '⏳ ClaudeHub просит подождать: слишком много запросов (429). Попробуй через минуту.';
+        return `⏳ ${this.provider} просит подождать: слишком много запросов (429). Попробуй через минуту.`;
       case 'upstream':
-        return '🔌 ClaudeHub или выбранная модель сейчас недоступны' + (this.status ? ' (' + this.status + ')' : '') + '. Попробуй ещё раз или выбери другую модель: /model';
+        return `🔌 ${this.provider} или выбранная модель сейчас недоступны` + (this.status ? ' (' + this.status + ')' : '') + '. Попробуй ещё раз или выбери другую модель: /model';
       default:
-        return '🌐 Не получилось связаться с ClaudeHub. Попробуй ещё раз.';
+        return `🌐 Не получилось связаться с ${this.provider}. Попробуй ещё раз.`;
     }
   }
 }
@@ -174,10 +181,11 @@ export function withDeadline(p, ms, pulse) {
   return Promise.race([p, t.promise.then(() => TIMED_OUT)]).finally(() => t.cancel());
 }
 
-export function createLlm({ fetch, apiKey, base = API_BASE, sleep = async () => {}, retries = 2, pulse = null }) {
-  const authHeaders = () => ({ Authorization: 'Bearer ' + apiKey });
+export function createLlm({ fetch, apiKey, nvidiaApiKey, base = API_BASE, sleep = async () => {}, retries = 2, pulse = null }) {
+  const authHeaders = (key = apiKey) => ({ Authorization: 'Bearer ' + key });
 
   async function once({ model, messages, maxTokens, temperature, stream, onProgress, think, st, deadline }) {
+    const nvidia = isNvidiaModel(model);
     const left = () => (deadline ? deadline - Date.now() : Infinity);
     const late = () => new LlmError('timeout', 'модель не ответила за отведённое время', { retryable: false });
     const strip = st.strip;
@@ -202,16 +210,16 @@ export function createLlm({ fetch, apiKey, base = API_BASE, sleep = async () => 
       url = base + '/v1/messages';
       headers = { 'x-api-key': apiKey, 'anthropic-version': '2023-06-01', 'Content-Type': 'application/json' };
     } else {
-      body = { model, messages, stream: !!stream };
-      if (maxTokens && !strip.has('max_tokens')) body[isClaude(model) ? 'max_tokens' : 'max_completion_tokens'] = maxTokens;
+      body = { model: nvidia ? model.slice(NVIDIA_MODEL_PREFIX.length) : model, messages, stream: !!stream };
+      if (maxTokens && !strip.has('max_tokens')) body[nvidia || isClaude(model) ? 'max_tokens' : 'max_completion_tokens'] = maxTokens;
       if (temperature != null) body.temperature = temperature;
-      if (stream && !strip.has('stream_options')) body.stream_options = { include_usage: true };
-      if (think && !isClaude(model) && !strip.has('reasoning_effort')) {
+      if (stream && !nvidia && !strip.has('stream_options')) body.stream_options = { include_usage: true };
+      if (think && !nvidia && !isClaude(model) && !strip.has('reasoning_effort')) {
         body.reasoning_effort = think.level;
         thinkUsed = 'effort';
       }
-      url = base + '/v1/chat/completions';
-      headers = { ...authHeaders(), 'Content-Type': 'application/json' };
+      url = (nvidia ? NVIDIA_API_BASE : base) + '/v1/chat/completions';
+      headers = { ...authHeaders(nvidia ? nvidiaApiKey : apiKey), 'Content-Type': 'application/json' };
     }
 
     let res;
@@ -389,17 +397,21 @@ export function createLlm({ fetch, apiKey, base = API_BASE, sleep = async () => 
    * лишние параметры (stream_options, max_tokens), которые отвергла модель, убирает и повторяет.
    */
   async function chat(opts) {
+    const nvidia = isNvidiaModel(opts.model);
+    const provider = nvidia ? 'NVIDIA' : 'ClaudeHub';
+    if (nvidia && !nvidiaApiKey) throw new LlmError('auth', 'NVIDIA_API_KEY отсутствует', { provider: 'NVIDIA' });
     const st = { strip: new Set(), thinkIdx: 0 };
     let attempt = 0;
     for (;;) {
       try {
         return await once({ ...opts, st });
       } catch (e) {
-        if (!(e instanceof LlmError)) throw new LlmError('network', String(e?.message ?? e), { retryable: true });
+        if (!(e instanceof LlmError)) throw new LlmError('network', String(e?.message ?? e), { retryable: true, provider });
+        e.provider = provider;
         if (e.kind === 'bad_request') {
           const m = e.message.toLowerCase();
           // параметры размышления отвергнуты → следующий способ, в конце — без размышлений
-          if (opts.think && /think|budget|effort|reasoning/.test(m)) {
+          if (!nvidia && opts.think && /think|budget|effort|reasoning/.test(m)) {
             if (isClaude(opts.model) && st.thinkIdx < THINK_MODES.length - 1) {
               st.thinkIdx++;
               continue;
@@ -427,17 +439,25 @@ export function createLlm({ fetch, apiKey, base = API_BASE, sleep = async () => 
     }
   }
 
-  /** Каталог моделей. Публичный, но с ключом вернёт цены именно вашего аккаунта. */
-  async function listModels() {
+  async function fetchModels(endpoint, key) {
     let res;
     try {
-      res = await fetch(base + '/v1/models', { method: 'GET', headers: apiKey ? authHeaders() : {} });
+      res = await fetch(endpoint + '/v1/models', { method: 'GET', headers: key ? authHeaders(key) : {} });
     } catch (e) {
       throw new LlmError('network', String(e?.message ?? e), { retryable: true });
     }
     if (!res.ok) throw classifyError(res.status, await res.text().catch(() => ''), 0);
     const j = await res.json();
     return Array.isArray(j?.data) ? j.data : [];
+  }
+
+  /** Каталог ClaudeHub. С ключом возвращает цены аккаунта. */
+  const listModels = () => fetchModels(base, apiKey);
+
+  async function listNvidiaModels() {
+    const result = await withDeadline(fetchModels(NVIDIA_API_BASE, nvidiaApiKey), 4000, pulse);
+    if (result === TIMED_OUT) throw new LlmError('timeout', 'каталог NVIDIA не ответил вовремя', { provider: 'NVIDIA' });
+    return result;
   }
 
   /** Баланс аккаунта (кредиты, 1 кредит = 1 ₽). null, если не удалось узнать. */
@@ -452,5 +472,5 @@ export function createLlm({ fetch, apiKey, base = API_BASE, sleep = async () => 
     }
   }
 
-  return { chat, listModels, balance };
+  return { chat, listModels, listNvidiaModels: nvidiaApiKey ? listNvidiaModels : null, balance };
 }

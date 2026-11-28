@@ -2,7 +2,7 @@
 // Чистый модуль. Каталог ClaudeHub (GET /v1/models) содержит и картинки/видео/эмбеддинги —
 // в /model их показывать не нужно: бот отвечает только текстом.
 
-import { MODEL_PREFERENCE } from './config.js';
+import { MODEL_PREFERENCE, NVIDIA_MAX_TOKENS, NVIDIA_MODEL_PREFIX } from './config.js';
 
 const NOT_CHAT = /embedding|image|veo|banana|tts|whisper|moderation|rerank/i;
 
@@ -25,9 +25,29 @@ const PROVIDERS = [
   ['Qwen', /^qwen/i],
   ['GLM', /^glm/i],
 ];
-export const PROVIDER_ORDER = [...PROVIDERS.map((p) => p[0]), 'Другие'];
+export const PROVIDER_ORDER = [...PROVIDERS.map((p) => p[0]), 'Другие', 'NVIDIA'];
+
+// /v1/models mixes inference APIs and usually omits model_type. These catalog
+// IDs have a chat-completions API. Only show them while NVIDIA lists them.
+const NVIDIA_CHAT_IDS = new Set([
+  'minimaxai/minimax-m3.1-flash',
+  'mistralai/mistral-large-4-1t-a52b',
+  'moonshotai/kimi-k3.1-pro',
+  'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning',
+  'nvidia/nemotron-3-ultra-550b-a55b',
+  'nvidia/nemotron-3.5-bolt-e4b',
+  'nvidia/nemotron-3.5-lightning-30b-a3b',
+  'nvidia/nemotron-3.5-super-vl-120b-a12b',
+  'poolside/laguna-xs-2.1',
+  'stepfun-ai/step-5-preview',
+]);
+
+export function isNvidiaModel(id) {
+  return typeof id === 'string' && id.startsWith(NVIDIA_MODEL_PREFIX);
+}
 
 export function providerOf(id) {
+  if (isNvidiaModel(id)) return 'NVIDIA';
   for (const [name, re] of PROVIDERS) if (re.test(id)) return name;
   return 'Другие';
 }
@@ -37,17 +57,18 @@ export function normalizeModels(list) {
   const out = [];
   for (const m of list || []) {
     if (!isChatModel(m)) continue;
+    const nvidia = isNvidiaModel(m.id);
     out.push({
       id: m.id,
       name: m.display_name || m.name || m.id,
       provider: providerOf(m.id),
       down: m.uptime_status === 'down',
-      priceIn: m.pricing?.price_input_per_1m_usd ?? null,
-      priceOut: m.pricing?.price_output_per_1m_usd ?? null,
+      priceIn: nvidia ? 0 : m.pricing?.price_input_per_1m_usd ?? null,
+      priceOut: nvidia ? 0 : m.pricing?.price_output_per_1m_usd ?? null,
       ctx: m.context_length ?? m.context_window ?? null,
       vision: !!m.supports_vision,
-      maxOut: m.max_output_tokens ?? m.max_completion_tokens ?? null,
-      thinking: !!(m.supports_thinking ?? m.capabilities?.thinking),
+      maxOut: m.max_output_tokens ?? m.max_completion_tokens ?? (nvidia ? NVIDIA_MAX_TOKENS : null),
+      thinking: !nvidia && !!(m.supports_thinking ?? m.capabilities?.thinking),
     });
   }
   out.sort((a, b) => {
@@ -57,6 +78,15 @@ export function normalizeModels(list) {
     return a.id < b.id ? 1 : a.id > b.id ? -1 : 0; // новые версии выше
   });
   return out;
+}
+
+export function normalizeNvidiaModels(list) {
+  return normalizeModels(list.filter((m) => NVIDIA_CHAT_IDS.has(m?.id)).map((m) => ({
+    ...m,
+    id: NVIDIA_MODEL_PREFIX + m.id,
+    display_name: m.display_name || m.id,
+    supports_vision: m.supports_vision ?? m.model_type === 'vlm',
+  })));
 }
 
 /** Модель по умолчанию: первая из списка предпочтений, что есть и не «лежит»; иначе любая живая. */
@@ -70,6 +100,7 @@ export function pickDefault(models, preference = MODEL_PREFERENCE) {
 }
 
 export function priceLabel(m) {
+  if (isNvidiaModel(m?.id)) return 'пробный доступ';
   if (!m || m.priceIn == null) return '';
   const f = (n) => (n >= 10 ? String(Math.round(n)) : String(Math.round(n * 100) / 100));
   return m.priceOut != null && m.priceOut !== m.priceIn

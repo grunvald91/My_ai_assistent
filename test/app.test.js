@@ -110,6 +110,8 @@ test('/model: список по производителям, выбор мод�
   assert.ok(kb.some((t) => t.startsWith('Claude (2)')));
   assert.ok(kb.some((t) => t.startsWith('GPT (1)')));
   assert.ok(!kb.some((t) => /image/i.test(t)));
+  assert.ok(!kb.some((t) => t.startsWith('NVIDIA')));
+  assert.equal(w.nvidiaRequests.length, 0);
 
   await w.press('m:p:1', { messageId: 7 }); // GPT
   const edit = w.calls('editMessageText').at(-1);
@@ -124,6 +126,44 @@ test('/model: список по производителям, выбор мод�
   assert.match(w.last(OWNER).text, /claude-opus-5-5/);
   await w.say('Ещё');
   assert.equal(w.llmCalls.at(-1).model, 'claude-opus-5-5');
+});
+
+test('/model: NVIDIA показывает чат-модели и отправляет запрос с отдельным ключом', async () => {
+  const w = await createWorld({ nvidiaApiKey: 'nvapi-test' });
+  const raw = 'nvidia/nemotron-3.5-bolt-e4b';
+  const other = 'nvidia/nemotron-3.5-lightning-30b-a3b';
+  w.nvidiaCatalog.data = [{ id: raw }, { id: other }, { id: 'nvidia/ising-calibration-1.5-31b' }];
+  await w.say('/model');
+  const provider = w.last(OWNER).reply_markup.inline_keyboard.flat().find((b) => b.text.startsWith('NVIDIA'));
+  assert.equal(provider.text, 'NVIDIA (2)');
+  assert.equal((await w.app.core.resolveModel(null)).id, 'claude-sonnet-5-5');
+
+  await w.press(provider.callback_data, { messageId: 7 });
+  const selection = w.calls('editMessageText').at(-1).reply_markup.inline_keyboard.flat().find((b) => b.text.includes(raw));
+  assert.ok(selection.callback_data.length <= 64);
+  w.nvidiaCatalog.data = [{ id: raw }];
+  await w.app.core.getModels({ force: true });
+  await w.press(selection.callback_data, { messageId: 7 });
+  assert.equal((await w.store.getChat(OWNER)).model, 'nvidia:' + raw);
+
+  await w.say('/auto вкл');
+  await w.say('Привет');
+  assert.equal(w.llmCalls.at(-1).model, raw);
+  assert.equal(w.llmCalls.at(-1).max_tokens, 4096);
+  assert.equal(w.llmCalls.at(-1).stream, true);
+  assert.equal((await w.app.core.todayUsage()).costUsd, 0);
+  assert.deepEqual(w.nvidiaRequests.at(-1), { path: '/v1/chat/completions', authorization: 'Bearer nvapi-test' });
+
+  w.llmReplies.push({ status: 401 });
+  await w.say('Ещё вопрос');
+  assert.match(w.last(OWNER).text, /NVIDIA_API_KEY/);
+  assert.equal(w.llmCalls.at(-1).model, raw);
+
+  w.nvidiaCatalog = null;
+  const models = await w.app.core.getModels({ force: true });
+  assert.ok(models.some((m) => m.id === 'gpt-5'));
+  assert.ok(models.some((m) => m.id === 'nvidia:' + raw));
+  assert.equal(w.nvidiaRequests.filter((req) => req.path === '/v1/models').length, 3);
 });
 
 test('список моделей кешируется на 24 часа', async () => {

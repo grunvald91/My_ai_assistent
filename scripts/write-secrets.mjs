@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
 const key = (process.env.CLAUDEHUB_API_KEY ?? '').trim();
+const nvidiaKey = (process.env.NVIDIA_API_KEY ?? '').trim();
 const owners = (process.env.OWNER_IDS ?? '').trim();
 const ghPat = (process.env.GH_PAT ?? '').trim();
 const exaKey = (process.env.EXA_API_KEY ?? '').trim(); // необязательный: без него веб-поиск выключен
@@ -28,6 +29,7 @@ writeFileSync(
   out,
   `// СГЕНЕРИРОВАНО scripts/write-secrets.mjs — не редактировать и не коммитить.\n` +
     `export const CLAUDEHUB_API_KEY = ${JSON.stringify(key)};\n` +
+    `export const NVIDIA_API_KEY = ${JSON.stringify(nvidiaKey)};\n` +
     `export const OWNER_IDS = ${JSON.stringify(owners)};\n` +
     `export const GH_PAT = ${JSON.stringify(ghPat)};\n` +
     `export const SELF_REPO = ${JSON.stringify(selfRepo)};\n` +
