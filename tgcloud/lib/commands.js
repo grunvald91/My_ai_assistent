@@ -2,7 +2,7 @@
 // Все команды доступны только владельцу (проверка в app.js). В группах работает короткий список.
 
 import { COMMANDS_VERSION, OWNER_COMMANDS, PUBLIC_COMMANDS, GROUP_COMMANDS, GROUP_MODES, THINK_LEVELS } from './config.js';
-import { PROVIDER_ORDER, priceLabel } from './models.js';
+import { PROVIDER_ORDER, findModelByRef, modelButtonRef, nvidiaModelLabel, priceLabel } from './models.js';
 import { dayKey, monthKey, escapeHtml, truncate, utf8Encode } from './util.js';
 
 const GROUP_OK = new Set(['model', 'memory', 'remember', 'forget', 'reset', 'group', 'draft', 'cancel', 'id', 'help']);
@@ -18,6 +18,8 @@ const THINK_LABEL = { off: 'Выкл', low: 'Низкий', medium: 'Средн�
 const THINK_ALIAS = { off: 'off', выкл: 'off', 'выключить': 'off', нет: 'off', low: 'low', низкий: 'low', medium: 'medium', средний: 'medium', high: 'high', высокий: 'high' };
 
 const kb = (rows) => ({ inline_keyboard: rows });
+const NVIDIA_PAGE_SIZE = 8;
+const modelLabel = (model) => model.provider === 'NVIDIA' ? nvidiaModelLabel(model) : model.id;
 const fmtInt = (n) => String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
 const usd = (n) => '$' + (n < 1 ? n.toFixed(3) : n.toFixed(2));
 
@@ -196,7 +198,7 @@ export function createCommands(D, mods) {
     for (const m of models) counts.set(m.provider, (counts.get(m.provider) ?? 0) + 1);
     const providers = PROVIDER_ORDER.filter((p) => counts.has(p));
     const html =
-      `🧠 <b>Модель этого чата</b>: <code>${escapeHtml(cur.id)}</code>${isDefault ? ' (по умолчанию)' : ''}\n` +
+      `🧠 <b>Модель этого чата</b>: <code>${escapeHtml(modelLabel(cur))}</code>${isDefault ? ' (по умолчанию)' : ''}\n` +
       (cur.down ? '⚠️ Сервис сообщает, что эта модель сейчас недоступна.\n' : '') +
       `\nВсего моделей: ${models.length}. Выбери раздел:`;
     const rows = [];
@@ -207,21 +209,37 @@ export function createCommands(D, mods) {
     return show(chatId, editMsgId, html, kb(rows));
   }
 
-  async function modelProvider(chatId, chat, provIdx, editMsgId) {
+  async function modelProvider(chatId, chat, provIdx, editMsgId, requestedPage) {
     const models = await core.getModels();
     const prov = PROVIDER_ORDER[provIdx];
     const cur = await core.resolveModel(chat);
+    if (prov === 'NVIDIA') {
+      const nvidia = models.filter((m) => m.provider === prov);
+      const pages = Math.max(1, Math.ceil(nvidia.length / NVIDIA_PAGE_SIZE));
+      const selectedPage = Math.floor(nvidia.findIndex((m) => m.id === cur.id) / NVIDIA_PAGE_SIZE);
+      const page = Math.min(pages - 1, Math.max(0, Number.isSafeInteger(requestedPage) ? requestedPage : selectedPage));
+      const buttons = nvidia.slice(page * NVIDIA_PAGE_SIZE, (page + 1) * NVIDIA_PAGE_SIZE).map((m) => ({
+        text: truncate(`${m.id === cur.id ? '✓ ' : m.down ? '🔴 ' : ''}${nvidiaModelLabel(m)}`, 21),
+        callback_data: 'm:i:' + modelButtonRef(m.id),
+      }));
+      const rows = [];
+      for (let i = 0; i < buttons.length; i += 2) rows.push(buttons.slice(i, i + 2));
+      const nav = [];
+      if (page > 0) nav.push({ text: '‹', callback_data: `m:p:${provIdx}:${page - 1}` });
+      nav.push({ text: 'Разделы', callback_data: 'm:b' });
+      if (page + 1 < pages) nav.push({ text: '›', callback_data: `m:p:${provIdx}:${page + 1}` });
+      rows.push(nav);
+      return show(chatId, editMsgId, `<b>NVIDIA</b> · ${page + 1}/${pages}`, kb(rows));
+    }
     const rows = [];
     models.forEach((m, i) => {
       if (m.provider !== prov) return;
       const price = priceLabel(m);
-      rows.push([{ text: truncate(`${m.id === cur.id ? '✅ ' : m.down ? '🔴 ' : ''}${m.name}${price ? ' · ' + price : ''}`, 60),
-        callback_data: prov === 'NVIDIA' ? 'm:i:' + m.id : 'm:s:' + i }]);
+      rows.push([{ text: truncate(`${m.id === cur.id ? '✅ ' : m.down ? '🔴 ' : ''}${m.name}${price ? ' · ' + price : ''}`, 60), callback_data: 'm:s:' + i }]);
     });
     rows.splice(30);
     rows.push([{ text: '⬅️ Назад', callback_data: 'm:b' }]);
-    const hint = prov === 'NVIDIA' ? 'Пробный доступ в пределах квоты твоего ключа.' : 'Цена за 1M токенов вход/выход. 🔴 — сейчас недоступна.';
-    return show(chatId, editMsgId, `🧠 <b>${escapeHtml(prov)}</b> — выбери модель.\n${hint}`, kb(rows));
+    return show(chatId, editMsgId, `🧠 <b>${escapeHtml(prov)}</b> — выбери модель.\nЦена за 1M токенов вход/выход. 🔴 — сейчас недоступна.`, kb(rows));
   }
 
   async function show(chatId, editMsgId, html, markup) {
@@ -242,14 +260,14 @@ export function createCommands(D, mods) {
     if (!arg) return modelHome(chatId, chat);
     const models = await core.getModels();
     const q = arg.trim().toLowerCase();
-    const found = models.find((m) => m.id.toLowerCase() === q) ?? models.find((m) => m.name.toLowerCase() === q)
+    const found = models.find((m) => m.id.toLowerCase() === q) ?? models.find((m) => m.name.toLowerCase() === q || modelLabel(m).toLowerCase() === q)
       ?? models.find((m) => m.id.toLowerCase().includes(q) || m.name.toLowerCase().includes(q));
     if (!found) {
       await out.sendHtml(chatId, `Не нашёл модель «${escapeHtml(arg)}». Список: /model`);
       return true;
     }
     await store.updateChat(chatId, { model: found.id });
-    await out.sendHtml(chatId, `✅ Модель этого чата: <code>${escapeHtml(found.id)}</code>${found.down ? '\n⚠️ Сервис сообщает, что она сейчас недоступна.' : ''}`);
+    await out.sendHtml(chatId, `✅ Модель этого чата: <code>${escapeHtml(modelLabel(found))}</code>${found.down ? '\n⚠️ Сервис сообщает, что она сейчас недоступна.' : ''}`);
     return true;
   }
 
@@ -483,7 +501,7 @@ export function createCommands(D, mods) {
       const chat = await store.getChat(chatId);
       if (a === 'p') {
         await out.answerCb(cq.id);
-        return modelProvider(chatId, chat, Number(b), msgId);
+        return modelProvider(chatId, chat, Number(b), msgId, Number(c ?? 0));
       }
       if (a === 'b') {
         await out.answerCb(cq.id);
@@ -501,10 +519,10 @@ export function createCommands(D, mods) {
       }
       if (a === 's' || a === 'i') {
         const models = await core.getModels();
-        const m = a === 'i' ? models.find((item) => item.id === parts.slice(2).join(':')) : models[Number(b)];
+        const m = a === 'i' ? findModelByRef(models, parts.slice(2).join(':')) : models[Number(b)];
         if (!m || (a === 's' && m.provider === 'NVIDIA')) return out.answerCb(cq.id, 'Список изменился, открой /model заново', true);
         await store.updateChat(chatId, { model: m.id });
-        await out.answerCb(cq.id, 'Выбрано: ' + truncate(m.name, 150));
+        await out.answerCb(cq.id, 'Выбрано: ' + truncate(m.provider === 'NVIDIA' ? nvidiaModelLabel(m) : m.name, 150));
         return modelProvider(chatId, await store.getChat(chatId), PROVIDER_ORDER.indexOf(m.provider), msgId);
       }
       return;

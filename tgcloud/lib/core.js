@@ -2,7 +2,7 @@
 // сжатие истории в сводку (память ур. 2). Зависимости приходят в объекте D (см. app.js).
 
 import { MODEL_PREFERENCE, NVIDIA_MAX_TOKENS, THINK_LEVELS } from './config.js';
-import { normalizeModels, normalizeNvidiaModels, isNvidiaModel, pickDefault, providerOf, costUsd } from './models.js';
+import { normalizeModels, normalizeNvidiaModels, compareNvidiaModels, isNvidiaModel, pickDefault, providerOf, costUsd } from './models.js';
 import { buildMessages, promptTokens } from './context.js';
 import { summarySystem } from './persona.js';
 import { estimateTokens } from './tokens.js';
@@ -19,6 +19,7 @@ export class LimitError extends Error {
 }
 
 const fmt = (n) => String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+const NVIDIA_CATALOG_VERSION = 2;
 
 export function createCore(D) {
   const { store, llm, cfg } = D;
@@ -58,9 +59,9 @@ export function createCore(D) {
     const key = 'nvidia_models_cache';
     const cached = safeJson(await store.getSetting(key), null);
     const previous = Array.isArray(cached?.models) ? cached.models : [];
-    if (!force && cached?.expiresAt > D.now()) return previous;
+    if (!force && cached?.version === NVIDIA_CATALOG_VERSION && cached.expiresAt > D.now()) return previous;
 
-    let models = previous;
+    let models = previous.sort(compareNvidiaModels);
     let ttl = 300;
     try {
       models = normalizeNvidiaModels(await llm.listNvidiaModels());
@@ -68,7 +69,7 @@ export function createCore(D) {
     } catch (e) {
       console.warn('NVIDIA models fetch failed', e?.status || e?.kind || 'error');
     }
-    await store.setSetting(key, JSON.stringify({ models, expiresAt: D.now() + ttl }));
+    await store.setSetting(key, JSON.stringify({ models, expiresAt: D.now() + ttl, version: NVIDIA_CATALOG_VERSION }));
     return models;
   }
 
