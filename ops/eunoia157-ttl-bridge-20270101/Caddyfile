@@ -1,0 +1,75 @@
+{
+	servers {
+		protocols h1 h2
+	}
+}
+
+(eunoia_proxy) {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "SAMEORIGIN"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "geolocation=(), microphone=(), camera=()"
+		-X-Powered-By
+		-Server
+	}
+
+	@api path /api/*
+	handle @api {
+		uri strip_prefix /api
+		reverse_proxy 127.0.0.1:8000
+	}
+
+	handle {
+		reverse_proxy 127.0.0.1:3000
+	}
+}
+
+http://157.22.203.28 {
+	import eunoia_proxy
+}
+
+# Прод — основной публичный домен.
+spokoino.site {
+	reverse_proxy https://62.173.154.194 {
+		header_up Host spokoino.site
+		transport http {
+			tls_server_name spokoino.site
+		}
+		flush_interval -1
+	}
+}
+
+www.spokoino.site {
+	reverse_proxy https://62.173.154.194 {
+		header_up Host www.spokoino.site
+		transport http {
+			tls_server_name www.spokoino.site
+		}
+		flush_interval -1
+	}
+}
+
+# Staging — площадка для обкатки новых функций перед продом.
+eunoia.fun {
+	reverse_proxy https://62.173.154.194 {
+		header_up Host eunoia.fun
+		transport http {
+			tls_server_name eunoia.fun
+		}
+		flush_interval -1
+	}
+}
+
+www.eunoia.fun {
+	reverse_proxy https://62.173.154.194 {
+		header_up Host www.eunoia.fun
+		transport http {
+			tls_server_name www.eunoia.fun
+		}
+		flush_interval -1
+	}
+}
