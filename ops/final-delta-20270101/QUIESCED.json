@@ -1,0 +1,1 @@
+{"schema_version":1,"source":"eunoia157","quiesced_at":"2027-01-01T16:53:22Z","target_ready":true,"operator_approved":true,"no_dual_writers":true,"stopped_systemd":["dsh-superagent.service"],"stopped_docker":["spokoino-loading-check","eunoia-backend-1","eunoia-mail-1","eunoia-qdrant-1","eunoia-redis-1"]}
