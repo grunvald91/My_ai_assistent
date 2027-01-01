@@ -67,3 +67,17 @@ for q in [rootp/"package.json",rootp/"pyproject.toml",resolved.parent/"package.j
   packages.append({"path":safe_path(str(q)),"name":name if isinstance(name,str) and re.fullmatch(r"[A-Za-z0-9_@/.-]{1,100}",name) else None,"version":version if isinstance(version,str) and re.fullmatch(r"[0-9A-Za-z_.+-]{1,80}",version) else None,"github_repository":repo})
  except Exception:pass
 print(json.dumps({"source":"eunoia157","package_metadata_only":True,"repo_dotgit_present":(rootp/".git").exists(),"resolved_toolchain_path":safe_path(str(resolved)),"packages":packages},sort_keys=True))
+
+import hashlib
+hashes={}
+for rel in ("package.json","pnpm-lock.yaml","src/executor/dsh.ts","README.md"):
+ q=rootp/rel
+ if q.is_file() and not q.is_symlink() and q.stat().st_size<10*1024**2:
+  hashes[rel]=hashlib.sha256(q.read_bytes()).hexdigest()
+manifest=json.loads((rootp/"package.json").read_text())
+manager=manifest.get("packageManager");engines=manifest.get("engines",{})
+profiles=Path("/srv/dsh-agent/.dsh/profiles");profile_names=[]
+if profiles.is_dir() and not profiles.is_symlink():
+ for p in profiles.iterdir():
+  if re.fullmatch(r"[A-Za-z0-9_.-]{1,50}",p.name):profile_names.append({"name":p.name,"is_dir":p.is_dir() and not p.is_symlink(),"is_file":p.is_file() and not p.is_symlink()})
+print(json.dumps({"source":"eunoia157","hash_metadata_only":True,"hashes":hashes,"package_manager":manager if isinstance(manager,str) and re.fullmatch(r"[A-Za-z0-9@_.+-]{1,100}",manager) else None,"node_engine":engines.get("node") if isinstance(engines.get("node"),str) and re.fullmatch(r"[A-Za-z0-9.*<>=~^| -]{1,100}",engines["node"]) else None,"profile_names":profile_names},sort_keys=True))
