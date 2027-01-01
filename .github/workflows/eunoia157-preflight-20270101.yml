@@ -94,9 +94,7 @@ jobs:
                   if z=='--requirepass':
                       v=a[i+1]
                       if v.startswith('${') and v.endswith('}'):v=ce.get(v[2:-1],'')
-                      elif v.startswith('
-          REMOTE
-):v=ce.get(v[1:],'')
+                      elif v.startswith(chr(36)):v=ce.get(v[1:],'')
                       if v:candidates.append(v)
           def call(args,pw=None,db=None):
               env=dict(os.environ);argv=['docker','exec']
