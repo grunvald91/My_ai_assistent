@@ -1,0 +1,48 @@
+name: EUNOIA157 exact active DSH profile encrypted snapshot
+on:
+  push:
+    branches: [ops/eunoia-final-readonly-inventory-20270101]
+    paths: ['.github/workflows/eunoia157-dsh-profile-snapshot.yml']
+permissions:
+  contents: read
+jobs:
+  backup:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Pinned SSH read exact DSH profile config into encrypted private release
+        env:
+          SSH_KEY_157: ${{ secrets.SSH_KEY_157 }}
+          GH_PAT: ${{ secrets.GH_PAT }}
+          HOST: 157.22.203.28
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          tmp=$(mktemp -d)
+          trap 'rm -rf -- "$tmp"' EXIT
+          : "${GH_PAT:?missing}"
+          export GH_TOKEN="$GH_PAT"; unset GH_PAT
+          test "$(gh api repos/grunvald91/EUNOIA --jq .private)" = true
+          printf '%s\n' "$SSH_KEY_157" | tr -d '\r' > "$tmp/id"
+          chmod 600 "$tmp/id"; unset SSH_KEY_157
+          ssh-keyscan -T 12 -t ed25519 "$HOST" 2>/dev/null > "$tmp/known"
+          test "$(ssh-keygen -lf "$tmp/known" | awk '{print $2}')" = 'SHA256:rqV4WQmGpDXUI5mcxFuE4L++gnMbIXlnpS/pqkHMw8U'
+          connection=(ssh -T -i "$tmp/id" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$tmp/known" -o GlobalKnownHostsFile=/dev/null -o UpdateHostKeys=no -o ForwardAgent=no -o ClearAllForwardings=yes -o ConnectTimeout=12 root@"$HOST")
+          python3 -B -c 'import cryptography'
+          stamp=$(date -u +%Y%m%dT%H%M%SZ)
+          tag="dsh-profile-$stamp"
+          cipher="$tmp/eunoia157-legacy-small-$stamp.tar.gz.mnebak"
+          "${connection[@]}" 'python3 -E -s -B -' < ops/legacy-small-20270101/dsh-profile-only.py | python3 -B ops/legacy-small-20270101/mnebyvpn_seal.py encrypt --public-key ops/legacy-small-20270101/mnebyvpn-recovery-public.pem --output "$cipher"
+          sha=$(sha256sum "$cipher"|awk '{print $1}');bytes=$(stat -c %s "$cipher")
+          printf '%s  %s\n' "$sha" "$(basename "$cipher")" > "$tmp/sha256sums.txt"
+          gh release create "$tag" "$cipher" "$tmp/sha256sums.txt" --repo grunvald91/EUNOIA --target codex/eunoia-mvp --draft --title "Exact encrypted DSH profile $stamp" --notes 'MNEBAK encrypted under existing owner recovery public key; no plaintext artifact; no code.'
+          rid=$(gh api repos/grunvald91/EUNOIA/releases --jq ".[] | select(.tag_name==\"$tag\") | .id")
+          release=$(gh api "repos/grunvald91/EUNOIA/releases/$rid")
+          test "$(jq -r --arg n "$(basename "$cipher")" '.assets[]|select(.name==$n)|.size' <<<"$release")" = "$bytes"
+          test "$(jq -r --arg n "$(basename "$cipher")" '.assets[]|select(.name==$n)|.digest' <<<"$release")" = "sha256:$sha"
+          gh release edit "$tag" --repo grunvald91/EUNOIA --draft=false >/dev/null
+          printf 'PRIVATE_DSH_PROFILE_RELEASE=%s FILE=%s SHA256=%s BYTES=%s\n' "$tag" "$(basename "$cipher")" "$sha" "$bytes"
