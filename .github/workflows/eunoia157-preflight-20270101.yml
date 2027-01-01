@@ -1,0 +1,60 @@
+name: EUNOIA157 read-only final freeze preflight
+on:
+  push:
+    branches: [ops/eunoia157-preflight-20270101]
+    paths: ['.github/workflows/eunoia157-preflight-20270101.yml']
+permissions:
+  contents: read
+concurrency:
+  group: eunoia157-preflight-20270101
+  cancel-in-progress: false
+jobs:
+  preflight:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Pinned source SSH, metadata and aggregate read only
+        env:
+          SSH_KEY_157: ${{ secrets.SSH_KEY_157 }}
+          HOST: 157.22.203.28
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          tmp=$(mktemp -d)
+          trap 'rm -rf -- "$tmp"' EXIT
+          printf '%s\n' "$SSH_KEY_157" | tr -d '\r' > "$tmp/id"
+          chmod 600 "$tmp/id"; unset SSH_KEY_157
+          ssh-keyscan -T 12 -t ed25519 "$HOST" 2>/dev/null > "$tmp/known"
+          test "$(ssh-keygen -lf "$tmp/known" | awk '{print $2}')" = 'SHA256:rqV4WQmGpDXUI5mcxFuE4L++gnMbIXlnpS/pqkHMw8U'
+          ssh -T -i "$tmp/id" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$tmp/known" -o GlobalKnownHostsFile=/dev/null -o UpdateHostKeys=no -o ForwardAgent=no -o ClearAllForwardings=yes -o ConnectTimeout=12 root@"$HOST" 'bash -s' <<'REMOTE'
+          set -euo pipefail
+          printf 'SOURCE_PINNED_READONLY_OK utc='; date -u +%FT%TZ
+          systemctl show dsh-superagent.service --property=ActiveState,SubState,UnitFileState --no-pager
+          for name in eunoia-backend-1 eunoia-mail-1 eunoia-qdrant-1 eunoia-postgres-1 eunoia-redis-1 eunoia-caddy-1 eunoia-web-1; do
+            docker inspect --format '{{.Name}} running={{.State.Running}} restart={{.HostConfig.RestartPolicy.Name}}' "$name"
+          done
+          docker ps --format 'active_container={{.Names}}'
+          df -Pk /opt/eunoia /var/lib/docker /var/tmp | awk 'NR==1{print "source_disk_available_KiB"} NR>1{print $4}'
+          docker exec eunoia-postgres-1 psql -U eunoia -d eunoia -Atqc "SELECT 'users='||count(*) FROM users UNION ALL SELECT 'books='||count(*) FROM books UNION ALL SELECT 'chunks='||count(*) FROM chunks UNION ALL SELECT 'conversations='||count(*) FROM conversations UNION ALL SELECT 'messages='||count(*) FROM messages"
+          if count=$(docker exec eunoia-mail-1 postqueue -j 2>/dev/null | wc -l); then
+            printf 'source_mail_queue_count=%s\n' "$count"
+          else echo 'source_mail_queue_count=unresolved'; fi
+          result=$(docker exec eunoia-redis-1 redis-cli --raw DBSIZE 2>/dev/null || true)
+          if [[ "$result" =~ ^[0-9]+$ ]]; then echo "source_redis_db0_keys=$result"; else echo 'source_redis_db0_keys=unresolved_auth'; fi
+          python3 - <<'PY'
+          import os, sqlite3
+          p='/srv/dsh-agent/state/orchestrator.sqlite'
+          if not os.path.isfile(p):
+              print('dsh_sqlite=missing')
+          else:
+              with sqlite3.connect('file:'+p+'?mode=ro',uri=True) as db:
+                  print('dsh_sqlite_schema='+str(db.execute('PRAGMA user_version').fetchone()[0]))
+                  tables={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                  for t in ('tickets','tasks','outbox','effects'):
+                      if t in tables:
+                          count=db.execute('SELECT count(*) FROM '+t).fetchone()[0]
+                          print('dsh_'+t+'_count='+str(count))
+          PY
+          echo SOURCE_PREFLIGHT_NO_WRITES
+          REMOTE
