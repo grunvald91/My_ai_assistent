@@ -1,0 +1,77 @@
+name: EUNOIA157 explicit source freeze (held gate only)
+on:
+  push:
+    branches: [ops/eunoia157-freeze-20270101]
+    paths: ['ops/eunoia157-freeze-20270101/FREEZE_APPROVED.json']
+permissions:
+  contents: read
+concurrency:
+  group: eunoia157-freeze-20270101
+  cancel-in-progress: false
+jobs:
+  freeze:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify explicit fresh root operator source-freeze approval
+        run: |
+          python3 -B - <<'PY'
+          import datetime as d,json
+          from pathlib import Path
+          p=Path('ops/eunoia157-freeze-20270101/FREEZE_APPROVED.json')
+          g=json.loads(p.read_text())
+          assert set(g)=={'source','schema_version','authorized_at','operator_approved','target_held','previous_source_archive_secured','dsh_no_replay','expected_stop'}
+          assert g['source']=='eunoia157' and g['schema_version']==1
+          assert all(g[k] is True for k in ('operator_approved','target_held','previous_source_archive_secured','dsh_no_replay'))
+          assert set(g['expected_stop'])=={'dsh-superagent.service','eunoia-backend-1','eunoia-mail-1','eunoia-qdrant-1','spokoino-loading-check'}
+          assert -30<=(d.datetime.now(d.timezone.utc)-d.datetime.fromisoformat(g['authorized_at'].replace('Z','+00:00'))).total_seconds()<=900
+          print('EXPLICIT_SOURCE_FREEZE_GATE_PASS')
+          PY
+      - name: Pinned one-source freeze, no target changes and no removal
+        env:
+          SSH_KEY_157: ${{ secrets.SSH_KEY_157 }}
+          HOST: 157.22.203.28
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          tmp=$(mktemp -d)
+          trap 'rm -rf -- "$tmp"' EXIT
+          printf '%s\n' "$SSH_KEY_157" | tr -d '\r' > "$tmp/id"
+          chmod 600 "$tmp/id"; unset SSH_KEY_157
+          ssh-keyscan -T 12 -t ed25519 "$HOST" 2>/dev/null > "$tmp/known"
+          test "$(ssh-keygen -lf "$tmp/known" | awk '{print $2}')" = 'SHA256:rqV4WQmGpDXUI5mcxFuE4L++gnMbIXlnpS/pqkHMw8U'
+          ssh -T -i "$tmp/id" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$tmp/known" -o GlobalKnownHostsFile=/dev/null -o UpdateHostKeys=no -o ForwardAgent=no -o ClearAllForwardings=yes -o ConnectTimeout=12 root@"$HOST" 'bash -s' <<'REMOTE'
+          set -euo pipefail
+          # Every precondition before the first stop. Unexpected writer/queue fails closed.
+          systemctl is-active --quiet dsh-superagent.service
+          for name in eunoia-backend-1 eunoia-mail-1 eunoia-qdrant-1 eunoia-postgres-1 eunoia-redis-1 eunoia-caddy-1 eunoia-web-1 spokoino-loading-check; do
+            test "$(docker inspect --format '{{.State.Running}}' "$name")" = true
+            docker inspect --format '{{.Name}} before_running={{.State.Running}} restart={{.HostConfig.RestartPolicy.Name}}' "$name"
+          done
+          actual=$(docker ps --format '{{.Names}}' | sort)
+          expected=$(printf '%s\n' eunoia-backend-1 eunoia-mail-1 eunoia-qdrant-1 eunoia-postgres-1 eunoia-redis-1 eunoia-caddy-1 eunoia-web-1 spokoino-loading-check | sort)
+          test "$actual" = "$expected"
+          test "$(docker inspect --format '{{.Config.Image}} {{len .Mounts}} {{.HostConfig.RestartPolicy.Name}}' spokoino-loading-check)" = 'eunoia-web:latest 0 no'
+          queue=$(docker exec eunoia-mail-1 postqueue -j 2>/dev/null | wc -l)
+          test "$queue" -eq 0
+          echo SOURCE_PREFLIGHT_FRESH_QUEUE_EMPTY
+          # Preserve source containers/volumes. No automatic DSH replay or rollback.
+          systemctl stop dsh-superagent.service
+          if systemctl is-active --quiet dsh-superagent.service; then exit 1; fi
+          docker stop --time 30 spokoino-loading-check
+          docker stop --time 30 eunoia-backend-1
+          docker stop --time 30 eunoia-mail-1 eunoia-qdrant-1
+          for name in spokoino-loading-check eunoia-backend-1 eunoia-mail-1 eunoia-qdrant-1; do
+            test "$(docker inspect --format '{{.State.Running}}' "$name")" = false
+          done
+          for name in eunoia-postgres-1 eunoia-redis-1 eunoia-caddy-1 eunoia-web-1; do
+            test "$(docker inspect --format '{{.State.Running}}' "$name")" = true
+          done
+          docker exec eunoia-postgres-1 psql -U eunoia -d eunoia -Atqc "SELECT 'users='||count(*) FROM users UNION ALL SELECT 'books='||count(*) FROM books UNION ALL SELECT 'chunks='||count(*) FROM chunks UNION ALL SELECT 'conversations='||count(*) FROM conversations UNION ALL SELECT 'messages='||count(*) FROM messages"
+          printf 'EUNOIA157_FROZEN_UTC='; date -u +%FT%TZ
+          echo SOURCE_FROZEN_NO_TARGET_CHANGES_DSH_HELD
+          REMOTE
