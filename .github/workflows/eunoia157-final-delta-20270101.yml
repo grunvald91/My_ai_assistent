@@ -30,10 +30,11 @@ jobs:
           assert -30<=(d.datetime.now(d.timezone.utc)-d.datetime.fromisoformat(g["quiesced_at"].replace("Z","+00:00"))).total_seconds()<=900
           print("EXPLICIT_QUIESCED_GATE_VERIFIED")
           PY
-      - name: Pinned source writer-stop verification and bounded source-sealed data-only delta
+      - name: Pinned source writer-stop verification and bounded age-encrypted private data-only delta
         env:
           SSH_KEY_157: ${{ secrets.SSH_KEY_157 }}
           HOST: 157.22.203.28
+          GH_PAT: ${{ secrets.GH_PAT }}
         shell: bash
         run: |
           set -euo pipefail
@@ -45,10 +46,31 @@ jobs:
           ssh-keyscan -T 12 -t ed25519 "$HOST" 2>/dev/null > "$tmp/known"
           test "$(ssh-keygen -lf "$tmp/known" | awk '{print $2}')" = 'SHA256:rqV4WQmGpDXUI5mcxFuE4L++gnMbIXlnpS/pqkHMw8U'
           connection=(ssh -T -i "$tmp/id" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$tmp/known" -o GlobalKnownHostsFile=/dev/null -o UpdateHostKeys=no -o ForwardAgent=no -o ClearAllForwardings=yes -o ConnectTimeout=12 root@"$HOST")
-          "${connection[@]}" 'python3 -B -c "import cryptography"'
+          : "${GH_PAT:?missing GH_PAT}"
+          export GH_TOKEN="$GH_PAT"; unset GH_PAT
+          test "$(gh api repos/grunvald91/EUNOIA --jq .private)" = true
+          if ! command -v age >/dev/null; then
+            sudo apt-get update -qq
+            sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq age >/dev/null
+          fi
+          ssh-keygen -y -P '' -f "$tmp/id" > "$tmp/recipient.pub"
           stage="/var/tmp/mneby-final-delta-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           "${connection[@]}" "umask 077; mkdir -m700 -- '$stage'"
           cleanup() { "${connection[@]}" "rm -rf -- '$stage'" >/dev/null 2>&1 || true; rm -rf -- "$tmp"; }
           trap cleanup EXIT
-          tar -C ops/final-delta-20270101 -cf - final-delta.py mnebyvpn_seal.py mnebyvpn-recovery-public.pem QUIESCED.json | "${connection[@]}" "umask 077; tar -C '$stage' -xf -"
-          "${connection[@]}" "python3 -E -s -B '$stage/final-delta.py' --source 'eunoia157' --gate '$stage/QUIESCED.json'"
+          tar -C ops/final-delta-20270101 -cf - final-delta.py QUIESCED.json | "${connection[@]}" "umask 077; tar -C '$stage' -xf -"
+          stamp=$(date -u +%Y%m%dT%H%M%SZ)
+          tag="eunoia157-final-delta-$stamp"
+          cipher="$tmp/$tag.tar.gz.age"
+          "${connection[@]}" "python3 -E -s -B '$stage/final-delta.py' --source eunoia157 --gate '$stage/QUIESCED.json'" | age -R "$tmp/recipient.pub" -o "$cipher"
+          test -s "$cipher"
+          age -d -i "$tmp/id" "$cipher" | tar -tzf - >/dev/null 2>&1
+          sha=$(sha256sum "$cipher" | awk '{print $1}')
+          bytes=$(stat -c %s "$cipher")
+          printf '%s  %s\n' "$sha" "$(basename "$cipher")" > "$tmp/sha256sums.txt"
+          gh release create "$tag" "$cipher" "$tmp/sha256sums.txt" --repo grunvald91/EUNOIA --target codex/eunoia-mvp --draft --title "Quiesced encrypted final delta $stamp" --notes "Data-only final delta with logical PostgreSQL, authenticated age; no old executable code; recipient corresponds to existing SSH_KEY_157. Keep encrypted recovery."
+          release=$(gh api "repos/grunvald91/EUNOIA/releases/tags/$tag")
+          test "$(jq -r --arg n "$(basename "$cipher")" '.assets[]|select(.name==$n)|.size' <<<"$release")" = "$bytes"
+          test "$(jq -r --arg n "$(basename "$cipher")" '.assets[]|select(.name==$n)|.digest' <<<"$release")" = "sha256:$sha"
+          gh release edit "$tag" --repo grunvald91/EUNOIA --draft=false >/dev/null
+          printf 'PRIVATE_FINAL_DELTA_RELEASE=%s SHA256=%s BYTES=%s AUTHENTICATED=true\n' "$tag" "$sha" "$bytes"
