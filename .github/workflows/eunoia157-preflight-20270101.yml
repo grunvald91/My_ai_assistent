@@ -162,6 +162,22 @@ jobs:
                   ks=subprocess.run(['docker','exec',name,'redis-cli','-h','127.0.0.1','-p',str(port),'--raw','INFO','keyspace'],capture_output=True,text=True,timeout=5).stdout
                   dbs=[(int(a),int(b),int(c)) for a,b,c in re.findall(r'^db(\d+):keys=(\d+),expires=(\d+),',ks,re.M)]
                   print('redis_local_keyspace_nonempty='+str(len(dbs))+' total='+str(sum(k for _,k,_ in dbs))+' persistent='+str(sum(k-e for _,k,e in dbs)))
+          # Data persistence metadata only; no raw Redis data, keys, values, or config printed.
+          m=[a for a in j.get('Mounts',[]) if a.get('Destination')=='/data' and a.get('Type')=='volume']
+          assert len(m)==1
+          data=Path(m[0]['Source']).resolve()
+          assert data.is_dir() and data.is_relative_to(Path('/var/lib/docker/volumes'))
+          files=[]
+          for f in data.rglob('*'):
+              if f.is_symlink():continue
+              if f.is_file():
+                  r=f.relative_to(data)
+                  cls='rdb' if f.suffix=='.rdb' else 'aof' if f.suffix=='.aof' else 'aof_manifest' if f.name.endswith('.manifest') else 'other'
+                  files.append((cls,f.stat().st_size))
+          assert len(files)<1000
+          for cls in ('rdb','aof','aof_manifest','other'):
+              v=[n for k,n in files if k==cls]
+              print('redis_persisted_'+cls+'_files='+str(len(v))+' bytes='+str(sum(v)))
           print('redis_candidate_auth_count='+str(len(set(candidates)))+' acl_count='+str(len(set(acl))))
           def call(args,pw=None,db=None):
               env=dict(os.environ);argv=['docker','exec']
