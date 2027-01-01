@@ -1,0 +1,65 @@
+name: EUNOIA isolated GitHub recovery validation (no host mutation)
+on:
+  push:
+    branches: [ops/eunoia-isolated-recovery-20270101]
+    paths: ['.github/workflows/eunoia-isolated-recovery-20270101.yml']
+permissions:
+  contents: read
+jobs:
+  restore-check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      SSH_KEY_157: ${{ secrets.SSH_KEY_157 }}
+      GH_PAT: ${{ secrets.GH_PAT }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Authenticate exact private archives and restore logical DB isolated
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test -n "$SSH_KEY_157" && test -n "$GH_PAT"
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq age
+          tmp=$(mktemp -d)
+          container="eunoia-restore-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          cleanup() { docker rm -f "$container" >/dev/null 2>&1 || true; rm -rf -- "$tmp"; }
+          trap cleanup EXIT
+          printf '%s\n' "$SSH_KEY_157" | tr -d '\r' > "$tmp/id"
+          chmod 600 "$tmp/id"
+          unset SSH_KEY_157
+          ssh-keygen -y -P '' -f "$tmp/id" >/dev/null
+          test "$(GH_TOKEN="$GH_PAT" gh api repos/grunvald91/EUNOIA --jq '.private')" = true
+          tag=eunoia-recovery-20270101T062814Z
+          application=eunoia-application-20270101T062814Z.tar.gz.age
+          database=eunoia-postgres-20270101T062814Z.dump.age
+          GH_TOKEN="$GH_PAT" gh release download "$tag" --repo grunvald91/EUNOIA --pattern "$application" --pattern "$database" --pattern sha256sums.txt --dir "$tmp"
+          unset GH_PAT
+          test "$(wc -c < "$tmp/$application")" -eq 871838010
+          test "$(wc -c < "$tmp/$database")" -eq 38245821
+          test "$(sha256sum "$tmp/$application" | awk '{print $1}')" = 63e8783be7b8f9b816088ca1af306b2bbcaa848b315596f41e3469e45d14efa3
+          test "$(sha256sum "$tmp/$database" | awk '{print $1}')" = 29c6568a09134f74de6640d1e03007b9550c39afe12125831770484ed00350a1
+          test "$(sha256sum "$tmp/sha256sums.txt" | awk '{print $1}')" = a47ca5a74166814baa50bf0f581374dc466c6e3cc782c343ec270953ffacce6d
+          age -d -i "$tmp/id" "$tmp/$application" | python3 -B scripts/eunoia-stream-archive-validation-20270101.py
+          age -d -i "$tmp/id" "$tmp/$database" > "$tmp/postgres.dump"
+          rm -f "$tmp/id"
+          python3 -c 'import sys; assert open(sys.argv[1],"rb").read(5)==b"PGDMP"' "$tmp/postgres.dump"
+          docker pull postgres:17 >/dev/null
+          docker image inspect postgres:17 --format 'TRUSTED_POSTGRES_IMAGE={{index .RepoDigests 0}}'
+          docker run -d --name "$container" --network none -e POSTGRES_HOST_AUTH_METHOD=trust postgres:17 >/dev/null
+          for attempt in $(seq 1 60); do
+            if docker exec "$container" pg_isready -U postgres >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          docker exec "$container" pg_isready -U postgres >/dev/null
+          docker exec "$container" createdb -U postgres restore_verify
+          if ! docker exec -i "$container" pg_restore -U postgres --exit-on-error --no-owner --no-acl --single-transaction -d restore_verify < "$tmp/postgres.dump" > "$tmp/restore-stdout" 2> "$tmp/restore-stderr"; then
+            echo 'ISOLATED_PG_RESTORE_FAILED; diagnostic content not logged'
+            exit 2
+          fi
+          docker exec "$container" psql -U postgres -d restore_verify -XAt -c "SELECT 'RESTORED_USER_TABLES=' || count(*) FROM pg_catalog.pg_tables WHERE schemaname NOT IN ('pg_catalog','information_schema');"
+          docker exec "$container" psql -U postgres -d restore_verify -XAt -c "SELECT 'RESTORED_USER_INDEXES=' || count(*) FROM pg_catalog.pg_indexes WHERE schemaname NOT IN ('pg_catalog','information_schema');"
+          echo 'EUNOIA_AUTHENTICATED_ARCHIVE_AND_ISOLATED_PG_RESTORE_PASS'
