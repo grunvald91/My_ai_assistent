@@ -56,5 +56,25 @@ jobs:
                           count=db.execute('SELECT count(*) FROM '+t).fetchone()[0]
                           print('dsh_'+t+'_count='+str(count))
           PY
+          # Exact extra service metadata: no Config.Env, no command arguments, no logs.
+          docker inspect --format 'loading_check_image={{.Config.Image}} running={{.State.Running}} restart={{.HostConfig.RestartPolicy.Name}} readonly={{.HostConfig.ReadonlyRootfs}} published_ports={{len .NetworkSettings.Ports}}' spokoino-loading-check
+          docker inspect --format '{{range .Mounts}}loading_check_mount={{.Type}} dst={{.Destination}} rw={{.RW}}{{println}}{{end}}' spokoino-loading-check
+          docker inspect --format '{{range $name, $_ := .NetworkSettings.Networks}}loading_check_network={{$name}}{{println}}{{end}}' spokoino-loading-check
+          docker inspect --format '{{range .Mounts}}{{if eq .Destination "/data"}}redis_data_mount={{.Type}} rw={{.RW}}{{println}}{{end}}{{end}}' eunoia-redis-1
+          systemctl list-timers --all --no-legend --no-pager | awk '{print $(NF-1),$NF}'
+          python3 - <<'PY'
+          import os,sqlite3
+          p='/srv/dsh-agent/state/orchestrator.sqlite'
+          if os.path.isfile(p):
+              with sqlite3.connect('file:'+p+'?mode=ro',uri=True) as db:
+                  names={r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                  for t in sorted(names):
+                      if not t.replace('_','').isalnum():continue
+                      cols={r[1] for r in db.execute('PRAGMA table_info('+t+')')}
+                      if 'status' in cols and any(k in t for k in ('ticket','task','outbox','effect','issue')):
+                          safe={'active','open','pending','running','sent','done','closed','completed','failed','cancelled','queued','blocked','retry','succeeded','in_progress'}
+                          values=db.execute('SELECT status,count(*) FROM '+t+' GROUP BY status').fetchall()
+                          for k,n in values:print('dsh_'+t+'_status='+str(k if k in safe else '<other>')+' count='+str(n))
+          PY
           echo SOURCE_PREFLIGHT_NO_WRITES
           REMOTE
