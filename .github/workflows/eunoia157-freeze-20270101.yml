@@ -23,9 +23,9 @@ jobs:
           from pathlib import Path
           p=Path('ops/eunoia157-freeze-20270101/FREEZE_APPROVED.json')
           g=json.loads(p.read_text())
-          assert set(g)=={'source','schema_version','authorized_at','operator_approved','target_held','previous_source_archive_secured','dsh_no_replay','expected_stop'}
+          assert set(g)=={'source','schema_version','authorized_at','operator_approved','target_held','previous_source_archive_secured','dsh_no_replay','redis_quarantine_if_persisted','expected_stop'}
           assert g['source']=='eunoia157' and g['schema_version']==1
-          assert all(g[k] is True for k in ('operator_approved','target_held','previous_source_archive_secured','dsh_no_replay'))
+          assert all(g[k] is True for k in ('operator_approved','target_held','previous_source_archive_secured','dsh_no_replay','redis_quarantine_if_persisted'))
           assert set(g['expected_stop'])=={'dsh-superagent.service','eunoia-backend-1','eunoia-mail-1','eunoia-qdrant-1','spokoino-loading-check'}
           assert -30<=(d.datetime.now(d.timezone.utc)-d.datetime.fromisoformat(g['authorized_at'].replace('Z','+00:00'))).total_seconds()<=900
           print('EXPLICIT_SOURCE_FREEZE_GATE_PASS')
@@ -58,6 +58,22 @@ jobs:
           test "$(docker inspect --format '{{.Config.Image}} {{len .Mounts}} {{.HostConfig.RestartPolicy.Name}}' spokoino-loading-check)" = 'eunoia-web:latest 0 no'
           queue=$(docker exec eunoia-mail-1 postqueue -j 2>/dev/null | wc -l)
           test "$queue" -eq 0
+          redis_persisted=$(python3 - <<'PY'
+          import json,re,subprocess
+          from pathlib import Path
+          ms=json.loads(subprocess.check_output(['docker','inspect','--format','{{json .Mounts}}','eunoia-redis-1']))
+          m=[x for x in ms if x.get('Destination')=='/data']
+          assert len(m)==1 and m[0]['Type']=='volume' and m[0]['Driver']=='local'
+          src=m[0]['Source'];assert re.fullmatch(r'/var/lib/docker/volumes/[A-Za-z0-9_.-]+/_data',src)
+          p=Path(src);assert p.is_dir() and not p.is_symlink()
+          files=[f for f in p.rglob('*') if not f.is_symlink() and f.is_file()]
+          assert len(files)<=1000
+          assert all(f.suffix in ('.rdb','.aof') or f.name.endswith('.manifest') for f in files)
+          print(len(files))
+          PY
+          )
+          [[ "$redis_persisted" =~ ^[0-9]+$ ]]
+          echo "SOURCE_REDIS_PERSISTENCE_FILES=$redis_persisted"
           echo SOURCE_PREFLIGHT_FRESH_QUEUE_EMPTY
           # Preserve source containers/volumes. No automatic DSH replay or rollback.
           systemctl stop dsh-superagent.service
@@ -68,7 +84,15 @@ jobs:
           for name in spokoino-loading-check eunoia-backend-1 eunoia-mail-1 eunoia-qdrant-1; do
             test "$(docker inspect --format '{{.State.Running}}' "$name")" = false
           done
-          for name in eunoia-postgres-1 eunoia-redis-1 eunoia-caddy-1 eunoia-web-1; do
+          if [[ "$redis_persisted" -gt 0 ]]; then
+            docker stop --time 30 eunoia-redis-1
+            test "$(docker inspect --format '{{.State.Running}}' eunoia-redis-1)" = false
+            echo SOURCE_REDIS_FROZEN_FOR_QUARANTINE=true
+          else
+            test "$(docker inspect --format '{{.State.Running}}' eunoia-redis-1)" = true
+            echo SOURCE_REDIS_FROZEN_FOR_QUARANTINE=false
+          fi
+          for name in eunoia-postgres-1 eunoia-caddy-1 eunoia-web-1; do
             test "$(docker inspect --format '{{.State.Running}}' "$name")" = true
           done
           docker exec eunoia-postgres-1 psql -U eunoia -d eunoia -Atqc "SELECT 'users='||count(*) FROM users UNION ALL SELECT 'books='||count(*) FROM books UNION ALL SELECT 'chunks='||count(*) FROM chunks UNION ALL SELECT 'conversations='||count(*) FROM conversations UNION ALL SELECT 'messages='||count(*) FROM messages"
