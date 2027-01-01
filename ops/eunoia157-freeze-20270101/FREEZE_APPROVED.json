@@ -1,0 +1,1 @@
+{"source":"eunoia157","schema_version":1,"authorized_at":"2027-01-01T16:52:50Z","operator_approved":true,"target_held":true,"previous_source_archive_secured":true,"dsh_no_replay":true,"redis_quarantine_if_persisted":true,"expected_stop":["dsh-superagent.service","eunoia-backend-1","eunoia-mail-1","eunoia-qdrant-1","spokoino-loading-check"]}
