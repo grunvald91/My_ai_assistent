@@ -1,0 +1,74 @@
+name: DSH 157 sealed state and quarantine backup (no deployment)
+on:
+  push:
+    branches: [ops/eunoia-isolated-recovery-20270101]
+    paths: ['.github/workflows/dsh-sealed-recovery-20270101.yml']
+permissions:
+  contents: read
+jobs:
+  backup:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      SSH_KEY_157: ${{ secrets.SSH_KEY_157 }}
+      GH_PAT: ${{ secrets.GH_PAT }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Archive DSH state/config and full workspace as encrypted quarantine
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test -n "$SSH_KEY_157" && test -n "$GH_PAT"
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq age
+          tmp=$(mktemp -d)
+          trap 'rm -rf -- "$tmp"' EXIT
+          printf '%s\n' "$SSH_KEY_157" | tr -d '\r' > "$tmp/id"
+          chmod 600 "$tmp/id"
+          unset SSH_KEY_157
+          ssh-keygen -y -P '' -f "$tmp/id" > "$tmp/recipient.pub"
+          ssh-keyscan -T 12 -t ed25519 157.22.203.28 2>/dev/null > "$tmp/known_hosts"
+          test "$(ssh-keygen -lf "$tmp/known_hosts" | awk '{print $2}')" = 'SHA256:rqV4WQmGpDXUI5mcxFuE4L++gnMbIXlnpS/pqkHMw8U'
+          ssh_opts=(-i "$tmp/id" -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$tmp/known_hosts" -o GlobalKnownHostsFile=/dev/null -o BatchMode=yes -o IdentitiesOnly=yes -o UpdateHostKeys=no -o ForwardAgent=no -o ClearAllForwardings=yes -o ConnectTimeout=12)
+          target=grunvald91/EUNOIA
+          test "$(GH_TOKEN="$GH_PAT" gh api "repos/$target" --jq '.private')" = true
+          stamp=$(date -u +%Y%m%dT%H%M%SZ)
+          primary="dsh-state-config-$stamp.tar.gz.age"
+          quarantine="dsh-workspace-quarantine-$stamp.tar.gz.age"
+          if ! ssh -T "${ssh_opts[@]}" root@157.22.203.28 'tar --one-file-system -C / -czf - srv/dsh-agent/state srv/dsh-agent/config etc/systemd/system/dsh-superagent.service' 2> "$tmp/source-primary-error" | age -R "$tmp/recipient.pub" -o "$tmp/$primary"; then
+            echo DSH_PRIMARY_ARCHIVE_FAILED_NO_SOURCE_CONTENT_LOGGED; exit 2
+          fi
+          if ! ssh -T "${ssh_opts[@]}" root@157.22.203.28 'tar --one-file-system -C / -czf - srv/dsh-agent' 2> "$tmp/source-quarantine-error" | age -R "$tmp/recipient.pub" -o "$tmp/$quarantine"; then
+            echo DSH_QUARANTINE_ARCHIVE_FAILED_NO_SOURCE_CONTENT_LOGGED; exit 2
+          fi
+          for name in "$primary" "$quarantine"; do
+            if ! age -d -i "$tmp/id" "$tmp/$name" | tar -tzf - >/dev/null 2> "$tmp/archive-list-error"; then
+              echo DSH_AUTHENTICATED_ARCHIVE_VALIDATION_FAILED; exit 2
+            fi
+          done
+          rm -f "$tmp/id"
+          (cd "$tmp" && sha256sum "$primary" "$quarantine" > sha256sums.txt)
+          tag="dsh-recovery-$stamp"
+          GH_TOKEN="$GH_PAT" gh release create "$tag" "$tmp/$primary" "$tmp/$quarantine" "$tmp/sha256sums.txt" --repo "$target" --title "DSH encrypted recovery snapshot $stamp" --notes "Encrypted to original SSH_KEY_157 recipient. State/config and full workspace quarantine. The workspace may contain old executable code and unreviewed changes: never deploy or merge from this archive. Restore selected reviewed state only; trusted code comes from GitHub. No source service mutation." --draft
+          release_id=$(GH_TOKEN="$GH_PAT" gh api "repos/$target/releases?per_page=100" --jq ".[] | select(.tag_name == \"$tag\" and .draft == true) | .id")
+          test -n "$release_id"
+          GH_TOKEN="$GH_PAT" gh api "repos/$target/releases/$release_id/assets" > "$tmp/assets.json"
+          python3 - "$tmp" "$primary" "$quarantine" <<'PY'
+          import hashlib,json,sys
+          from pathlib import Path
+          d=Path(sys.argv[1]); assets={a["name"]:a for a in json.load(open(d/"assets.json"))}
+          names=sys.argv[2:]+["sha256sums.txt"]
+          assert set(assets)==set(names)
+          for name in names:
+              p=d/name;h=hashlib.sha256()
+              with p.open("rb") as f:
+                  for b in iter(lambda:f.read(1024*1024),b""):h.update(b)
+              assert assets[name]["size"]==p.stat().st_size and assets[name]["digest"]=="sha256:"+h.hexdigest()
+              print(json.dumps({"name":name,"bytes":p.stat().st_size,"sha256":h.hexdigest()}))
+          PY
+          test "$(GH_TOKEN="$GH_PAT" gh api "repos/$target" --jq '.private')" = true
+          GH_TOKEN="$GH_PAT" gh release edit "$tag" --repo "$target" --draft=false
+          echo "DSH_PRIVATE_ENCRYPTED_RECOVERY_VERIFIED=$tag"
