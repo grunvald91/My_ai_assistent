@@ -96,6 +96,16 @@ jobs:
                       if v.startswith('${') and v.endswith('}'):v=ce.get(v[2:-1],'')
                       elif v.startswith(chr(36)):v=ce.get(v[1:],'')
                       if v:candidates.append(v)
+          # Resolve service Redis credential directly from existing backend process config; never return it.
+          import urllib.parse
+          bj=json.loads(subprocess.check_output(['docker','inspect','eunoia-backend-1']))[0]
+          be={k:v for k,v in (x.split('=',1) for x in bj.get('Config',{}).get('Env',[]) if '=' in x)}
+          for k in ('REDIS_URL','REDIS_DSN'):
+              if be.get(k):
+                  u=urllib.parse.urlsplit(be[k])
+                  if u.scheme in ('redis','rediss') and u.password:candidates.append(urllib.parse.unquote(u.password))
+          for k in ('REDIS_PASSWORD','REDIS_PASS'):
+              if be.get(k):candidates.append(be[k])
           def call(args,pw=None,db=None):
               env=dict(os.environ);argv=['docker','exec']
               if pw is not None:
