@@ -53,3 +53,17 @@ for line in run(["/usr/bin/ss","-ltnpH"]).splitlines():
    if "dsh-superagent.service" in cg:ports.append(port)
   except Exception:pass
 print(json.dumps({"source":"eunoia157","service":unit,"active":run(["/usr/bin/systemctl","is-active",unit]),"repo_head":head if re.fullmatch(r"[0-9a-f]{40}",head) else None,"branch":branch if re.fullmatch(r"[A-Za-z0-9_./-]{1,150}",branch) else None,"github_origin":origin,"git_status_counts":counts,"toolchain":tool_info,"working_directory":safe_path(prop("WorkingDirectory")),"environment_file_paths":env_paths,"exec_path_only":exec_paths,"exec_flag_names_only":flags,"dsh_env_key_names":sorted(set(keys)),"units":dsh_units,"listen_ports":sorted(set(ports)),"secret_values_printed":False,"old_code_not_executed":True},sort_keys=True))
+
+packages=[]
+rootp=Path(root)
+resolved=tool.resolve()
+for q in [rootp/"package.json",rootp/"pyproject.toml",resolved.parent/"package.json",resolved.parent.parent/"package.json",resolved.parent.parent.parent/"package.json",Path("/opt/dsh-toolchain/package.json")]:
+ if q.suffix!=".json" or not q.is_file() or q.is_symlink() or q.stat().st_size>1024*1024:continue
+ try:
+  raw=json.loads(q.read_text());name=raw.get("name");version=raw.get("version");repo=raw.get("repository");repo=repo.get("url") if isinstance(repo,dict) else repo
+  if isinstance(repo,str):
+   m=re.search(r"github\.com[:/]([A-Za-z0-9_.-]{1,80})/([A-Za-z0-9_.-]{1,100})",repo);repo=(m.group(1)+"/"+m.group(2).removesuffix(".git")) if m else None
+  else:repo=None
+  packages.append({"path":safe_path(str(q)),"name":name if isinstance(name,str) and re.fullmatch(r"[A-Za-z0-9_@/.-]{1,100}",name) else None,"version":version if isinstance(version,str) and re.fullmatch(r"[0-9A-Za-z_.+-]{1,80}",version) else None,"github_repository":repo})
+ except Exception:pass
+print(json.dumps({"source":"eunoia157","package_metadata_only":True,"repo_dotgit_present":(rootp/".git").exists(),"resolved_toolchain_path":safe_path(str(resolved)),"packages":packages},sort_keys=True))
