@@ -1,0 +1,63 @@
+name: EUNOIA157 old Caddy route metadata only
+on:
+  push:
+    branches: [ops/eunoia157-caddy-readonly-20270101]
+    paths: ['.github/workflows/eunoia157-caddy-readonly-20270101.yml']
+permissions:
+  contents: read
+jobs:
+  inventory:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - name: Pinned source metadata only, no reload
+        env:
+          SSH_KEY_157: ${{ secrets.SSH_KEY_157 }}
+          HOST: 157.22.203.28
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          tmp=$(mktemp -d)
+          trap 'rm -rf -- "$tmp"' EXIT
+          printf '%s\n' "$SSH_KEY_157" | tr -d '\r' > "$tmp/id"
+          chmod 600 "$tmp/id"; unset SSH_KEY_157
+          ssh-keyscan -T 12 -t ed25519 "$HOST" 2>/dev/null > "$tmp/known"
+          test "$(ssh-keygen -lf "$tmp/known" | awk '{print $2}')" = 'SHA256:rqV4WQmGpDXUI5mcxFuE4L++gnMbIXlnpS/pqkHMw8U'
+          ssh -T -i "$tmp/id" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$tmp/known" -o GlobalKnownHostsFile=/dev/null -o UpdateHostKeys=no -o ForwardAgent=no -o ClearAllForwardings=yes -o ConnectTimeout=12 root@"$HOST" 'python3 -B -' <<'PY'
+          import hashlib,json,re,subprocess
+          from pathlib import Path
+          names={'eunoia.fun','www.eunoia.fun','spokoino.site','www.spokoino.site'}
+          d=json.loads(subprocess.check_output(['docker','inspect','eunoia-caddy-1']))[0]
+          print('old_caddy_image='+d['Config']['Image']+' running='+str(d['State']['Running'])+' restart='+d['HostConfig']['RestartPolicy']['Name'])
+          for m in d['Mounts']:
+              if m.get('Destination') in ('/etc/caddy/Caddyfile','/etc/caddy','/config'):
+                  print('caddy_config_mount_type='+m['Type']+' source='+m['Source']+' destination='+m['Destination']+' rw='+str(m['RW']))
+          for key,bindings in d.get('NetworkSettings',{}).get('Ports',{}).items():
+              if re.fullmatch(r'[0-9]+/(tcp|udp)',key):
+                  for b in bindings or []:
+                      if re.fullmatch(r'[0-9.:]*',b['HostIp']) and b['HostPort'].isdigit():print('old_caddy_port='+key+' bind='+b['HostIp']+':'+b['HostPort'])
+          cfg='/etc/caddy/Caddyfile'
+          raw=subprocess.check_output(['docker','exec','eunoia-caddy-1','cat',cfg],timeout=5)
+          assert len(raw)<1024*1024
+          print('old_caddy_config_sha256='+hashlib.sha256(raw).hexdigest())
+          result=subprocess.run(['docker','exec','eunoia-caddy-1','caddy','adapt','--config',cfg,'--adapter','caddyfile'],capture_output=True,timeout=12)
+          if result.returncode!=0:
+              print('caddy_adapt_metadata=unavailable');raise SystemExit(0)
+          j=json.loads(result.stdout)
+          hostset=set()
+          def walk(o):
+              if isinstance(o,dict):
+                  for k,v in o.items():
+                      if k=='host' and isinstance(v,list):
+                          for h in v:
+                              if isinstance(h,str) and re.fullmatch(r'(\*\.)?[A-Za-z0-9.-]+',h) and len(h)<200:hostset.add(h)
+                      walk(v)
+              elif isinstance(o,list):
+                  for v in o:walk(v)
+          walk(j.get('apps',{}).get('http',{}))
+          print('old_caddy_adapt_hosts='+','.join(sorted(hostset)))
+          print('old_caddy_exact_four_only='+str(hostset==names))
+          print('old_caddy_other_host_count='+str(len(hostset-names)))
+          print('CADDY_METADATA_ONLY_NO_RELOAD')
+          PY
