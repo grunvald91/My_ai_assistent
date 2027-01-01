@@ -29,3 +29,5 @@ jobs:
           ssh-keyscan -T 12 -t ed25519 157.22.203.28 2>/dev/null > "$tmp/known_hosts"
           test "$(ssh-keygen -lf "$tmp/known_hosts" | awk '{print $2}')" = 'SHA256:rqV4WQmGpDXUI5mcxFuE4L++gnMbIXlnpS/pqkHMw8U'
           ssh -T -i "$tmp/id" -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$tmp/known_hosts" -o GlobalKnownHostsFile=/dev/null -o BatchMode=yes -o IdentitiesOnly=yes -o UpdateHostKeys=no -o ForwardAgent=no -o ClearAllForwardings=yes -o ConnectTimeout=12 root@157.22.203.28 'bash -s' < scripts/dsh-readonly-inventory-20270101.sh
+
+# Retry no-match timer inventory without source mutation.

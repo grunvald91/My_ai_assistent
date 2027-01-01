@@ -14,5 +14,5 @@ for p in /srv/dsh-agent /srv/dsh-agent/state /srv/dsh-agent/work /srv/dsh-agent/
   else printf 'DSH_SCOPE %s absent\n' "$p"; fi
 done
 printf 'DSH_SERVICE_UNITS='; systemctl list-unit-files 'dsh-*' --no-legend --no-pager | wc -l
-printf 'DSH_TIMERS='; systemctl list-unit-files 'dsh-*.timer' --no-legend --no-pager | wc -l
+printf 'DSH_TIMERS='; { systemctl list-unit-files 'dsh-*.timer' --no-legend --no-pager || true; } | wc -l
 echo 'DSH_READONLY_INVENTORY_COMPLETE'
