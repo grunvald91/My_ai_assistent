@@ -140,6 +140,28 @@ jobs:
           if be.get('REDIS_URL'):
               u=urllib.parse.urlsplit(be['REDIS_URL'])
               if u.username and u.password:acl.append((urllib.parse.unquote(u.username),urllib.parse.unquote(u.password)))
+          # Distinguish auth from a non-default local port or unavailable Redis process.
+          print('redis_image='+j.get('Config',{}).get('Image',''))
+          ports={6379}
+          for z in j.get('Config',{}).get('ExposedPorts',{}):
+              if re.fullmatch(r'[0-9]+/tcp',z):ports.add(int(z.split('/')[0]))
+          for raw in (j.get('Config',{}).get('Cmd',[]),j.get('Args',[])):
+              for i,z in enumerate(raw[:-1]):
+                  if z=='--port' and raw[i+1].isdigit():ports.add(int(raw[i+1]))
+          if be.get('REDIS_URL'):
+              u=urllib.parse.urlsplit(be['REDIS_URL'])
+              if u.port:ports.add(u.port)
+              print('redis_backend_url_scheme='+str(u.scheme)+' port='+str(u.port or 6379)+' local_service='+str(u.hostname in ('redis','eunoia-redis-1','localhost','127.0.0.1'))+' credentials_present='+str(bool(u.password)))
+          for port in sorted(ports):
+              if not 1<=port<=65535:continue
+              r=subprocess.run(['docker','exec',name,'redis-cli','-h','127.0.0.1','-p',str(port),'--raw','PING'],capture_output=True,text=True,timeout=5)
+              m=(r.stdout+' '+r.stderr).lower()
+              reason='pong' if 'pong' in m else 'noauth' if 'noauth' in m else 'refused' if 'refused' in m else 'binary_missing' if 'executable file not found' in m else 'protected' if 'protected mode' in m else 'other'
+              print('redis_local_port='+str(port)+' result='+reason+' rc='+str(r.returncode))
+              if reason=='pong':
+                  ks=subprocess.run(['docker','exec',name,'redis-cli','-h','127.0.0.1','-p',str(port),'--raw','INFO','keyspace'],capture_output=True,text=True,timeout=5).stdout
+                  dbs=[(int(a),int(b),int(c)) for a,b,c in re.findall(r'^db(\d+):keys=(\d+),expires=(\d+),',ks,re.M)]
+                  print('redis_local_keyspace_nonempty='+str(len(dbs))+' total='+str(sum(k for _,k,_ in dbs))+' persistent='+str(sum(k-e for _,k,e in dbs)))
           print('redis_candidate_auth_count='+str(len(set(candidates)))+' acl_count='+str(len(set(acl))))
           def call(args,pw=None,db=None):
               env=dict(os.environ);argv=['docker','exec']
