@@ -1,0 +1,81 @@
+name: DSH private age rewrap and direct migration transfer
+on:
+  push:
+    branches: [ops/eunoia-isolated-recovery-20270101]
+    paths: ['.github/workflows/dsh-rewrap-transfer-20270101.yml']
+permissions:
+  contents: read
+  statuses: write
+concurrency:
+  group: dsh-rewrap-transfer-20270101
+  cancel-in-progress: false
+jobs:
+  transfer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      SSH_KEY_157: ${{ secrets.SSH_KEY_157 }}
+      GH_PAT: ${{ secrets.GH_PAT }}
+      GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Authenticate old ciphertext and rewrap streaming to one-time target recipient
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test -n "$SSH_KEY_157" && test -n "$GH_PAT"
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq age
+          tmp=$(mktemp -d)
+          trap 'rm -rf -- "$tmp"' EXIT
+          printf '%s\n' "$SSH_KEY_157" | tr -d '\r' > "$tmp/old-id"
+          chmod 600 "$tmp/old-id"
+          unset SSH_KEY_157
+          ssh-keygen -y -P '' -f "$tmp/old-id" >/dev/null
+          test "$(GH_TOKEN="$GH_PAT" gh api repos/grunvald91/EUNOIA --jq '.private')" = true
+          tag=dsh-recovery-20270101T124144Z
+          old_a=dsh-state-config-20270101T124144Z.tar.gz.age
+          old_d=dsh-workspace-quarantine-20270101T124144Z.tar.gz.age
+          new_a=dsh-state-config-20270101T124144Z-rewrapped.age
+          new_d=dsh-workspace-quarantine-20270101T124144Z-rewrapped.age
+          GH_TOKEN="$GH_PAT" gh release download "$tag" --repo grunvald91/EUNOIA --pattern "$old_a" --pattern "$old_d" --dir "$tmp"
+          unset GH_PAT
+          test "$(wc -c < "$tmp/$old_a")" -eq 213492
+          test "$(wc -c < "$tmp/$old_d")" -eq 229509224
+          test "$(sha256sum "$tmp/$old_a" | awk '{print $1}')" = 2609a96ecb2faac544d9404274c10cfd9dd591267907ebdb7eacdd452cacfe18
+          test "$(sha256sum "$tmp/$old_d" | awk '{print $1}')" = a9e57fb5f433e20124f550557ce663e6fea2b9b9982b1bba908c5c9e5f4493f4
+          recipient='age1xa90mz3qc93cnwnlugwthv2z9jwsxlcf5dfsuh39h2s5k08zw9gsj2me2x'
+          age -d -i "$tmp/old-id" "$tmp/$old_a" | age -r "$recipient" -o "$tmp/$new_a"
+          age -d -i "$tmp/old-id" "$tmp/$old_d" | age -r "$recipient" -o "$tmp/$new_d"
+          rm -f "$tmp/old-id" "$tmp/$old_a" "$tmp/$old_d"
+          printf '%s\n' '62.173.154.194 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICKPg929ZjIGv9QtH7NF9dnoFDvFI31fWFbxRodnCWKh' > "$tmp/destination-known"
+          test "$(ssh-keygen -lf "$tmp/destination-known" | awk '{print $2}')" = 'SHA256:bDeDy9UuLrs0J9ke1s5c/RunqmvhU1Y3eIcK/7GX3a4'
+          ssh-keygen -q -t ed25519 -N '' -C '' -f "$tmp/receiver-key"
+          public=$(awk '{print $1" "$2}' "$tmp/receiver-key.pub")
+          publish_status() {
+            local ctx="$1" desc="$2" payload
+            payload=$(jq -cn --arg ctx "$ctx" --arg desc "$desc" '{state:"pending",description:$desc,context:$ctx}')
+            curl --silent --show-error --fail --max-time 20 -X POST -H "Authorization: Bearer $GITHUB_TOKEN" -H "Accept: application/vnd.github+json" -H "Content-Type: application/json" --data "$payload" "https://api.github.com/repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" >/dev/null
+          }
+          publish_status migration-dsh-state-receipt "$(wc -c < "$tmp/$new_a") $(sha256sum "$tmp/$new_a" | awk '{print $1}')"
+          publish_status migration-dsh-workspace-receipt "$(wc -c < "$tmp/$new_d") $(sha256sum "$tmp/$new_d" | awk '{print $1}')"
+          publish_status migration-dsh-receiver-public "$public"
+          unset public GITHUB_TOKEN
+          opts=(-o StrictHostKeyChecking=yes -o UserKnownHostsFile="$tmp/destination-known" -o GlobalKnownHostsFile=/dev/null -o UpdateHostKeys=no -o ForwardAgent=no -o ClearAllForwardings=yes -o ControlMaster=no -o ConnectTimeout=8 -o BatchMode=yes -o IdentitiesOnly=yes -i "$tmp/receiver-key")
+          ready=0
+          for try in $(seq 1 40); do
+            set +e
+            ssh -T "${opts[@]}" mneby-receiver@62.173.154.194 probe </dev/null > "$tmp/probe-out" 2> "$tmp/probe-err"
+            rc=$?
+            set -e
+            if [ "$rc" -eq 2 ] && grep -Fxq TRANSFER_REJECTED "$tmp/probe-err"; then ready=1; break; fi
+            sleep 10
+          done
+          test "$ready" -eq 1
+          for name in "$new_a" "$new_d"; do
+            ssh -T "${opts[@]}" mneby-receiver@62.173.154.194 "$name" < "$tmp/$name"
+          done
+          echo 'DSH_REWRAPPED_CIPHERTEXT_DIRECT_TRANSFER_PASS'
