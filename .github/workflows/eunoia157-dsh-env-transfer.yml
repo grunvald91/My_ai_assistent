@@ -1,0 +1,40 @@
+name: EUNOIA exact private DSH ciphertext delivery
+on:
+  push:
+    branches: [ops/eunoia-final-readonly-inventory-20270101]
+    paths: ['.github/workflows/eunoia157-dsh-env-transfer.yml']
+permissions:
+  contents: read
+  statuses: write
+jobs:
+  transfer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      GH_PAT: ${{ secrets.GH_PAT }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Verify encrypted private release and deliver exact file to pinned forced receiver
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          : "${GH_PAT:?missing}"
+          tmp=$(mktemp -d)
+          trap 'rm -rf -- "$tmp"' EXIT
+          test "$(GH_TOKEN="$GH_PAT" gh api repos/grunvald91/EUNOIA --jq .private)" = true
+          name='eunoia157-legacy-small-20270101T142901Z.tar.gz.mnebak'
+          GH_TOKEN="$GH_PAT" gh release download 'dsh-env-20270101T142901Z' --repo grunvald91/EUNOIA --pattern "$name" --dir "$tmp"
+          unset GH_PAT
+          test "$(stat -c %s "$tmp/$name")" = '1215'
+          test "$(sha256sum "$tmp/$name" | awk '{print $1}')" = 'f4993eef0f8c651a1d025ac60e82d194b903eb4526db98d7976195b5b69a7e9d'
+          ssh-keygen -q -t ed25519 -N '' -C dsh-env-eunoia157 -f "$tmp/key"
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" -f state=pending -f context=dsh-env-receiver -f description="$(cat "$tmp/key.pub")" >/dev/null
+          printf '%s\n' '62.173.154.194 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICKPg929ZjIGv9QtH7NF9dnoFDvFI31fWFbxRodnCWKh' > "$tmp/dst-known"
+          test "$(ssh-keygen -lf "$tmp/dst-known" | awk '{print $2}')" = 'SHA256:bDeDy9UuLrs0J9ke1s5c/RunqmvhU1Y3eIcK/7GX3a4'
+          dst=(ssh -T -i "$tmp/key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$tmp/dst-known" -o GlobalKnownHostsFile=/dev/null -o UpdateHostKeys=no -o ForwardAgent=no -o ClearAllForwardings=yes -o ConnectTimeout=8 mneby-legacy-receiver@62.173.154.194)
+          for attempt in $(seq 1 24); do
+            if "${dst[@]}" "$name" < "$tmp/$name"; then echo DSH_ENV_CIPHERTEXT_TRANSFER_COMPLETE; exit 0; fi
+            sleep 10
+          done
+          exit 2
