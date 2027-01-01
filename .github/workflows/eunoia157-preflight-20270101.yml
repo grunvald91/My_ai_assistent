@@ -76,5 +76,59 @@ jobs:
                           values=db.execute('SELECT status,count(*) FROM '+t+' GROUP BY status').fetchall()
                           for k,n in values:print('dsh_'+t+'_status='+str(k if k in safe else '<other>')+' count='+str(n))
           PY
+          # Redis: no values, no key names, no credentials in output; metadata/auth derived in process.
+          python3 - <<'PY'
+          import json,os,re,shlex,subprocess
+          name='eunoia-redis-1'
+          j=json.loads(subprocess.check_output(['docker','inspect',name]))[0]
+          ce={k:v for k,v in (x.split('=',1) for x in j.get('Config',{}).get('Env',[]) if '=' in x)}
+          candidates=[]
+          for k in ('REDIS_PASSWORD','REDIS_PASS','REDISCLI_AUTH'):
+              if ce.get(k):candidates.append(ce[k])
+          for raw in (j.get('Config',{}).get('Cmd',[]),j.get('Args',[])):
+              a=[]
+              for z in raw:
+                  try:a.extend(shlex.split(z))
+                  except ValueError:pass
+              for i,z in enumerate(a[:-1]):
+                  if z=='--requirepass':
+                      v=a[i+1]
+                      if v.startswith('${') and v.endswith('}'):v=ce.get(v[2:-1],'')
+                      elif v.startswith('
+          REMOTE
+):v=ce.get(v[1:],'')
+                      if v:candidates.append(v)
+          def call(args,pw=None,db=None):
+              env=dict(os.environ);argv=['docker','exec']
+              if pw is not None:
+                  env['REDISCLI_AUTH']=pw;argv.extend(['-e','REDISCLI_AUTH'])
+              argv.extend([name,'redis-cli','--raw'])
+              if db is not None:argv.extend(['-n',str(db)])
+              r=subprocess.run(argv+args,env=env,capture_output=True,text=True,timeout=5)
+              return r.stdout.strip() if not r.returncode else ''
+          pw=None
+          if call(['PING'])!='PONG':
+              for c in dict.fromkeys(candidates):
+                  if call(['PING'],c)=='PONG':pw=c;break
+              else:
+                  print('redis_authenticated_aggregate=unresolved_config');raise SystemExit(0)
+          info=call(['INFO','keyspace'],pw)
+          dbs=[(int(i),int(k),int(e)) for i,k,e in re.findall(r'^db(\d+):keys=(\d+),expires=(\d+),',info,re.M)]
+          if not dbs and not info.startswith('# Keyspace'):raise RuntimeError('redis keyspace metadata unavailable')
+          print('redis_authenticated_aggregate=pass')
+          print('redis_nonempty_databases='+str(len(dbs)))
+          print('redis_total_keys='+str(sum(k for _,k,_ in dbs)))
+          print('redis_expiring_keys='+str(sum(e for _,_,e in dbs)))
+          print('redis_persistent_keys='+str(sum(k-e for _,k,e in dbs)))
+          # EVAL_RO only metadata commands; don't return key names or values, bounded <=1000 keys per database.
+          script="local cur='0'; local n=0; local persistent=0; local longttl=0; local queue=0; repeat local r=redis.call('SCAN',cur,'COUNT',100); cur=r[1]; for _,k in ipairs(r[2]) do n=n+1; if n>1000 then return {n,persistent,longttl,queue,1} end; local t=redis.call('PTTL',k); if t==-1 then persistent=persistent+1 elseif t>600000 then longttl=longttl+1 end; local typ=redis.call('TYPE',k).ok; if typ~='string' then queue=queue+1 end end until cur=='0'; return {n,persistent,longttl,queue,0}"
+          for i,k,e in dbs:
+              if k>1000:print('redis_metadata_bounds_exceeded=true');continue
+              result=call(['EVAL_RO',script,'0'],pw,i)
+              nums=result.splitlines()
+              if len(nums)==5 and all(x.isdigit() for x in nums):print('redis_db'+str(i)+'_metadata counts/persistent/ttl_gt_10min/non_string/truncated='+','.join(nums))
+              else:print('redis_db'+str(i)+'_metadata=unresolved')
+          PY
+          docker inspect --format '{{range $p,$bindings := .NetworkSettings.Ports}}{{range $bindings}}loading_check_binding={{.HostIp}}:{{.HostPort}}{{println}}{{end}}{{end}}' spokoino-loading-check
           echo SOURCE_PREFLIGHT_NO_WRITES
           REMOTE
