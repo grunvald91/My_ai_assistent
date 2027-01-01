@@ -69,8 +69,11 @@ jobs:
           bytes=$(stat -c %s "$cipher")
           printf '%s  %s\n' "$sha" "$(basename "$cipher")" > "$tmp/sha256sums.txt"
           gh release create "$tag" "$cipher" "$tmp/sha256sums.txt" --repo grunvald91/EUNOIA --target codex/eunoia-mvp --draft --title "Quiesced encrypted final delta $stamp" --notes "Data-only final delta with logical PostgreSQL, authenticated age; no old executable code; recipient corresponds to existing SSH_KEY_157. Keep encrypted recovery."
-          release=$(gh api "repos/grunvald91/EUNOIA/releases/tags/$tag")
+          rid=$(gh api "repos/grunvald91/EUNOIA/releases?per_page=100" --jq ".[] | select(.tag_name==\"$tag\") | .id")
+          test -n "$rid"
+          release=$(gh api "repos/grunvald91/EUNOIA/releases/$rid")
           test "$(jq -r --arg n "$(basename "$cipher")" '.assets[]|select(.name==$n)|.size' <<<"$release")" = "$bytes"
           test "$(jq -r --arg n "$(basename "$cipher")" '.assets[]|select(.name==$n)|.digest' <<<"$release")" = "sha256:$sha"
-          gh release edit "$tag" --repo grunvald91/EUNOIA --draft=false >/dev/null
+          gh api -X PATCH "repos/grunvald91/EUNOIA/releases/$rid" -F draft=false >/dev/null
+          test "$(gh api "repos/grunvald91/EUNOIA/releases/$rid" --jq .draft)" = false
           printf 'PRIVATE_FINAL_DELTA_RELEASE=%s SHA256=%s BYTES=%s AUTHENTICATED=true\n' "$tag" "$sha" "$bytes"
