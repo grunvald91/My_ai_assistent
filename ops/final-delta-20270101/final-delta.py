@@ -73,11 +73,28 @@ def extra_mail_mounts(name):
         require(m.get("Type")=="volume" and m.get("Driver")=="local" and re.fullmatch(r"/var/lib/docker/volumes/[A-Za-z0-9_.-]+/_data",source),"unexpected mail mount")
         result.append((source,"1970-01-01T00:00:00Z",allowed[m["Destination"]]))
     return result
+def redis_quarantine_scope(name):
+    if name!="eunoia157":return []
+    mounts=json.loads(call(["/usr/bin/docker","inspect","--format","{{json .Mounts}}","eunoia-redis-1"]))
+    m=[m for m in mounts if m.get("Destination")=="/data"]
+    require(len(m)==1,"missing exact Redis data volume")
+    source=m[0].get("Source","")
+    require(m[0].get("Type")=="volume" and m[0].get("Driver")=="local" and re.fullmatch(r"/var/lib/docker/volumes/[A-Za-z0-9_.-]+/_data",source),"unexpected Redis data mount")
+    root=Path(source);require(root.is_dir() and not root.is_symlink(),"Redis data volume invalid")
+    present=[]
+    for p in root.rglob("*"):
+        if not p.is_symlink() and p.is_file():present.append(p)
+    require(len(present)<=1000,"bounded Redis persistence scope exceeded")
+    for p in present:
+        require(p.suffix in {".rdb",".aof"} or p.name.endswith(".manifest"),"unclassified Redis data file; review before archive")
+    if not present:return []
+    require(call(["/usr/bin/docker","inspect","--format","{{.State.Running}}","eunoia-redis-1"]).strip()=="false","Redis persisted data must be frozen before capture")
+    return [(source,"1970-01-01T00:00:00Z","redis-quarantine")]
 def service_reference_scopes(name):
     return [("/etc/systemd/system/"+u,"1970-01-01T00:00:00Z","legacy-unit-config-reference") for u in sorted(REQUIRED_SYSTEMD[name])]
 def selected_files(name):
     inventory={};links=[];scopes=[];hash_bytes=0;excluded=0
-    for path,since,kind in BASELINES[name]+extra_mail_mounts(name)+service_reference_scopes(name):
+    for path,since,kind in BASELINES[name]+extra_mail_mounts(name)+redis_quarantine_scope(name)+service_reference_scopes(name):
         root=Path(path);cut=parse_time(since).timestamp()
         if not root.exists() or root.is_symlink():
             scopes.append({"path":path,"baseline":since,"kind":kind,"present":False});continue
