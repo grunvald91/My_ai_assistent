@@ -1,0 +1,82 @@
+name: EUNOIA157 final age rewrap and dedicated transfer (held)
+on:
+  push:
+    branches: [ops/eunoia157-final-transfer-20270101]
+    paths: ['ops/eunoia157-final-transfer-20270101/TRANSFER.json']
+permissions:
+  contents: read
+  statuses: write
+concurrency:
+  group: eunoia157-final-transfer-20270101
+  cancel-in-progress: false
+jobs:
+  transfer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      SSH_KEY_157: ${{ secrets.SSH_KEY_157 }}
+      GH_PAT: ${{ secrets.GH_PAT }}
+      GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Authenticate exact private age release and rewrap to dedicated target receiver
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          p=ops/eunoia157-final-transfer-20270101/TRANSFER.json
+          python3 -B - "$p" <<'PY'
+          import datetime as dt,json,re,sys
+          from pathlib import Path
+          j=json.loads(Path(sys.argv[1]).read_text())
+          assert set(j)=={'tag','source_sha256','source_bytes','target_age_recipient','operator_approved','authorized_at'}
+          assert re.fullmatch(r'eunoia157-final-delta-[0-9]{8}T[0-9]{6}Z',j['tag'])
+          assert re.fullmatch(r'[0-9a-f]{64}',j['source_sha256'])
+          assert type(j['source_bytes']) is int and 1<=j['source_bytes']<=2*1024**3
+          assert re.fullmatch(r'age1[0-9a-z]{58}',j['target_age_recipient'])
+          assert j['operator_approved'] is True
+          assert -30<=(dt.datetime.now(dt.timezone.utc)-dt.datetime.fromisoformat(j['authorized_at'].replace('Z','+00:00'))).total_seconds()<=900
+          PY
+          tag=$(jq -er .tag "$p"); sha=$(jq -er .source_sha256 "$p"); bytes=$(jq -er .source_bytes "$p"); recipient=$(jq -er .target_age_recipient "$p")
+          test -n "$SSH_KEY_157" && test -n "$GH_PAT"
+          if ! command -v age >/dev/null; then sudo apt-get update -qq; sudo apt-get install -y -qq age >/dev/null; fi
+          tmp=$(mktemp -d)
+          trap 'rm -rf -- "$tmp"' EXIT
+          printf '%s\n' "$SSH_KEY_157" | tr -d '\r' > "$tmp/old-id"
+          chmod 600 "$tmp/old-id"; unset SSH_KEY_157
+          ssh-keygen -y -P '' -f "$tmp/old-id" >/dev/null
+          test "$(GH_TOKEN="$GH_PAT" gh api repos/grunvald91/EUNOIA --jq '.private')" = true
+          old="$tag.tar.gz.age"; new="$tag-rewrapped.tar.gz.age"
+          GH_TOKEN="$GH_PAT" gh release download "$tag" --repo grunvald91/EUNOIA --pattern "$old" --dir "$tmp"
+          unset GH_PAT
+          test "$(wc -c < "$tmp/$old")" -eq "$bytes"
+          test "$(sha256sum "$tmp/$old" | awk '{print $1}')" = "$sha"
+          age -d -i "$tmp/old-id" "$tmp/$old" | age -r "$recipient" -o "$tmp/$new"
+          rm -f "$tmp/old-id" "$tmp/$old"
+          printf '%s\n' '62.173.154.194 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICKPg929ZjIGv9QtH7NF9dnoFDvFI31fWFbxRodnCWKh' > "$tmp/destination-known"
+          test "$(ssh-keygen -lf "$tmp/destination-known" | awk '{print $2}')" = 'SHA256:bDeDy9UuLrs0J9ke1s5c/RunqmvhU1Y3eIcK/7GX3a4'
+          ssh-keygen -q -t ed25519 -N '' -C '' -f "$tmp/receiver-key"
+          public=$(awk '{print $1" "$2}' "$tmp/receiver-key.pub")
+          publish_status() {
+            local ctx="$1" desc="$2" payload
+            payload=$(jq -cn --arg ctx "$ctx" --arg desc "$desc" '{state:"pending",description:$desc,context:$ctx}')
+            curl --silent --show-error --fail --max-time 20 -X POST -H "Authorization: Bearer $GITHUB_TOKEN" -H 'Accept: application/vnd.github+json' -H 'Content-Type: application/json' --data "$payload" "https://api.github.com/repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" >/dev/null
+          }
+          publish_status migration-eunoia157-rewrapped-receipt "$(wc -c < "$tmp/$new") $(sha256sum "$tmp/$new" | awk '{print $1}')"
+          publish_status migration-eunoia157-receiver-public "$public"
+          unset public GITHUB_TOKEN
+          opts=(-o StrictHostKeyChecking=yes -o UserKnownHostsFile="$tmp/destination-known" -o GlobalKnownHostsFile=/dev/null -o UpdateHostKeys=no -o ForwardAgent=no -o ClearAllForwardings=yes -o ControlMaster=no -o ConnectTimeout=8 -o BatchMode=yes -o IdentitiesOnly=yes -i "$tmp/receiver-key")
+          ready=0
+          for try in $(seq 1 40); do
+            set +e
+            ssh -T "${opts[@]}" mneby-eunoia-final-receiver@62.173.154.194 probe </dev/null > "$tmp/probe-out" 2> "$tmp/probe-err"
+            rc=$?
+            set -e
+            if [ "$rc" -eq 2 ] && grep -Fxq TRANSFER_REJECTED "$tmp/probe-err"; then ready=1; break; fi
+            sleep 10
+          done
+          test "$ready" -eq 1
+          ssh -T "${opts[@]}" mneby-eunoia-final-receiver@62.173.154.194 "$new" < "$tmp/$new"
+          echo EUNOIA157_FINAL_REWRAPPED_CIPHERTEXT_TRANSFER_PASS
