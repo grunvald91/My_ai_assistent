@@ -106,17 +106,54 @@ jobs:
                   if u.scheme in ('redis','rediss') and u.password:candidates.append(urllib.parse.unquote(u.password))
           for k in ('REDIS_PASSWORD','REDIS_PASS'):
               if be.get(k):candidates.append(be[k])
+          # Only known app env files, Redis entries; never print any value.
+          from pathlib import Path
+          acl=[]
+          for path in ('/opt/eunoia/.env.production','/opt/eunoia/.env'):
+              f=Path(path)
+              if not f.is_file() or f.is_symlink():continue
+              keys=[]
+              for line in f.read_text().splitlines():
+                  k,sep,v=line.partition('=')
+                  k=k.strip();v=v.strip()
+                  if not sep or not k.startswith('REDIS_'):continue
+                  keys.append(k)
+                  if len(v)>1 and v[0]==v[-1] and v[0] in ("'",chr(34)):v=v[1:-1]
+                  if k in ('REDIS_URL','REDIS_DSN'):
+                      u=urllib.parse.urlsplit(v)
+                      if u.password:
+                          candidates.append(urllib.parse.unquote(u.password))
+                          if u.username:acl.append((urllib.parse.unquote(u.username),urllib.parse.unquote(u.password)))
+                  if k in ('REDIS_PASSWORD','REDIS_PASS','REDIS_AUTH'):candidates.append(v)
+              print('redis_known_env_keys='+','.join(sorted(keys)))
+          for z in ('/usr/local/etc/redis/redis.conf','/etc/redis/redis.conf'):
+              rr=subprocess.run(['docker','exec',name,'cat',z],capture_output=True,text=True,timeout=5)
+              if rr.returncode==0:
+                  for line in rr.stdout.splitlines():
+                      if line.lstrip().startswith('requirepass '):
+                          try:tokens=shlex.split(line)
+                          except ValueError:continue
+                          if len(tokens)==2:candidates.append(tokens[1])
+          for k in ('REDIS_USER','REDIS_USERNAME'):
+              if be.get(k):
+                  for c in candidates:acl.append((be[k],c))
+          if be.get('REDIS_URL'):
+              u=urllib.parse.urlsplit(be['REDIS_URL'])
+              if u.username and u.password:acl.append((urllib.parse.unquote(u.username),urllib.parse.unquote(u.password)))
+          print('redis_candidate_auth_count='+str(len(set(candidates)))+' acl_count='+str(len(set(acl))))
           def call(args,pw=None,db=None):
               env=dict(os.environ);argv=['docker','exec']
               if pw is not None:
+                  user,pw=pw if isinstance(pw,tuple) else (None,pw)
                   env['REDISCLI_AUTH']=pw;argv.extend(['-e','REDISCLI_AUTH'])
               argv.extend([name,'redis-cli','--raw'])
+              if pw is not None and user:argv.extend(['--user',user])
               if db is not None:argv.extend(['-n',str(db)])
               r=subprocess.run(argv+args,env=env,capture_output=True,text=True,timeout=5)
               return r.stdout.strip() if not r.returncode else ''
           pw=None
           if call(['PING'])!='PONG':
-              for c in dict.fromkeys(candidates):
+              for c in dict.fromkeys(candidates+acl):
                   if call(['PING'],c)=='PONG':pw=c;break
               else:
                   print('redis_authenticated_aggregate=unresolved_config');raise SystemExit(0)
